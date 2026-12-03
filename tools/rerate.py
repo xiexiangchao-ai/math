@@ -1,4 +1,4 @@
-"""修改已入库 / 已落选题目的评分（调整星级标准后重评时使用）。
+"""修改已有题目的评分（调整星级标准后重评时使用）。也可以直接在索引表里改。
 
 用法：python rerate.py changes.json
 
@@ -6,7 +6,7 @@ changes.json：{"<题目编号>": {"stars": 2, "reason": "...", "difficulty": "�
 字段可选：stars、reason、difficulty、qtype、methods（列表）、space（留白行数）、
           answer、hint、dup（重复于哪道题的编号，写空字符串表示取消标记）、
           content（PDF 题的转写，写了会按它重新生成题目片段；低星 PDF 题升星时必须补上）。
-星级跨过入库阈值时，题目在「题库」和「落选题目」两张表之间移动。
+只改对应单元格，不移动行；是否可出卷由星级和重复于决定。
 降级的题保留片段文件，以后标准放宽时可以直接重新入库。
 """
 import json
@@ -42,7 +42,7 @@ def main():
     with open(sys.argv[1], encoding="utf-8") as f:
         changes = {qid: to_columns(c) for qid, c in json.load(f).items()}
     try:
-        # 先写转写并生成片段，这样同一次升星的 PDF 题能直接移入「题库」
+        # 先写转写并生成片段，这样同一次升星的 PDF 题马上就能出卷
         content = {q: {"转写": c["转写"]} for q, c in changes.items() if c.get("转写")}
         if content:
             from ingest import rebuild

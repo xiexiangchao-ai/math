@@ -9,7 +9,7 @@
 
 暂存目录里需要有 extract 生成的 pending.json 和 Claude 写好的 ratings.json。
 所有题的片段和预览图都存进 题库/questions/（落选题的片段作为备用，星级改到阈值以上就能直接出卷）；
-≥ 阈值（config.json 的 min_stars）的题写入「题库」表，并且必须带答案；其余写入「落选题目」表。
+所有题按题号顺序写入「全部题目」表；≥ 阈值（config.json 的 min_stars）的题必须带答案。
 入库前与已有题目比对，确定重复的在「重复于」列标出原题，疑似重复的列出来交给 Claude 看图确认。
 最后登记「已处理试卷」并删除暂存目录。
 """
@@ -229,20 +229,17 @@ def ingest(stage, keep_staging=False):
     build_pdf_fragments(pending, ratings)
     dups = check_duplicates(pending)
     min_stars = CONFIG.get("min_stars", 3)
-    kept, rejected = [], []
+    rows = []
     os.makedirs(QUESTIONS_DIR, exist_ok=True)
     for q in pending["questions"]:
         r = ratings[q["qid"]]
-        (kept if r["stars"] >= min_stars else rejected).append(make_row(paper, q, r, dups.get(q["qid"])))
+        rows.append(make_row(paper, q, r, dups.get(q["qid"])))
         copy_files(q)
-    index.append_rows({
-        index.BANK_SHEET: kept,
-        index.REJECT_SHEET: rejected,
-        index.PAPER_SHEET: [{"文件名": paper["file"], "SHA1": paper["sha1"], "试卷编号": paper["paper_id"],
+    n_in = sum(index.status_of(x) == "入库" for x in rows)
+    index.append_questions(rows, paper={"文件名": paper["file"], "SHA1": paper["sha1"], "试卷编号": paper["paper_id"],
                              "年级": paper["grade"], "学期": paper["term"], "题数": len(pending["questions"]),
-                             "入库数": len(kept), "处理日期": index.today()}],
-    })
-    print(f"== {paper['paper_id']}：共 {len(pending['questions'])} 题，入库 {len(kept)} 题，落选 {len(rejected)} 题")
+                             "入库数": n_in, "处理日期": index.today()})
+    print(f"== {paper['paper_id']}：共 {len(pending['questions'])} 题，入库 {n_in} 题，落选或重复 {len(rows) - n_in} 题")
     if not keep_staging:
         shutil.rmtree(stage)
     return True

@@ -22,7 +22,7 @@ def _item(r):
                                                    if k.strip()]
     item = {
         "qid": str(r["题目编号"]),
-        "sheet": r["_sheet"],
+        "status": r["_status"],
         "source": f"{r.get('来源试卷')} 第{r.get('原题号')}题",
         "qtype": r.get("题型"),
         "stars": int(r["星级"]),

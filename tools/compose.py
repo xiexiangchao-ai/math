@@ -88,19 +88,6 @@ def save_answers_to_index(rows, file_answers):
         print(f"   ! 答案没能写回索引表：{e}")
 
 
-def sync_index():
-    """把 Excel 里改过星级的行移到对应工作表（索引表被占用时跳过，不影响出卷）。"""
-    import index
-    from common import bank_abs
-    try:
-        report, _ = index.update_questions({}, CONFIG.get("min_stars", 3),
-                                           exists=lambda rel: os.path.exists(bank_abs(rel)))
-        for line in report:
-            print("   索引表同步：" + line)
-    except index.IndexLocked:
-        pass
-
-
 def group_sections(rows):
     sections = []
     for row in rows:
@@ -214,7 +201,6 @@ def main():
     for r in spec.get("rules", []):
         rules.append(parse_rule(r) if isinstance(r, str) else rule_from_dict(r))
     match = args.match or spec.get("match", "any")
-    sync_index()
     bank = load_bank()
     rows = select(rules, match, bank, exclude=spec.get("exclude", [])) if rules else []
     have = {str(r["题目编号"]) for r in rows}
