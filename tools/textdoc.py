@@ -20,8 +20,9 @@ from omml import rich_content
 
 FIG_RE = re.compile(r"\{\{图(\d+)\}\}")
 CJK = "\u3000-\u303f\u4e00-\u9fff\uff00-\uffef"  # 中文标点、汉字、全角符号
-# 中文与数字、字母、公式之间不留空格（中文排版习惯），转写时多打的空格在这里去掉
-SPACE_RE = re.compile(rf"(?<=[{CJK}])[ \u00a0]+|[ \u00a0]+(?=[{CJK}])")
+# 中文与数字、字母、公式之间不留空格（中文排版习惯），转写时多打的空格在这里去掉；
+# 题号、选项字母后的空格（“21. 如图”“A. 一个角”）保留
+SPACE_RE = re.compile(rf"(?<=[{CJK}])[ \u00a0]+|(?<=[0-9A-Za-z])[ \u00a0]+(?=[{CJK}])")
 SIZE = 10.5
 
 
@@ -114,6 +115,7 @@ def build_fragment(content, figures, out_path):
     doc = base_document()
     lines = content.replace("\r", "").split("\n")
     i = 0
+    prev = None
     while i < len(lines):
         line = lines[i]
         if not line.strip():
@@ -125,10 +127,16 @@ def build_fragment(content, figures, out_path):
                 rows.append(lines[i])
                 i += 1
             _table(doc, rows, figures)
+            prev = None
             continue
-        p = make_para([], line=360)
+        figure_only = FIG_RE.fullmatch(line.strip()) is not None
+        # 图片段用单倍行距（1.5 倍行距会把图片撑高，容易整张挤到下一页），并让前一段与它同页
+        p = make_para([], line=240 if figure_only else 360)
         _fill(doc, p, line, figures)
+        if figure_only and prev is not None:
+            prev.find(qn("w:pPr")).insert(0, OxmlElement("w:keepNext"))
         append_body(doc, p)
+        prev = p
         i += 1
     doc.save(out_path)
 

@@ -129,7 +129,7 @@ def build(rows, title, subtitle, answers, spec_space, scores, out_path, convert_
             info += f"，每题 {scores[qtype]} 分"
         info += "）"
         append_body(doc, make_para([make_run(f"{CN[si]}、{name}{info}", bold=True, size=12, font_east="黑体")],
-                                   before=200, after=100))
+                                   before=200, after=100, keep_next=True))
         for row in items:
             no += 1
             qid = str(row["题目编号"])

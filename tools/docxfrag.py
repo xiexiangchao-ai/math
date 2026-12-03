@@ -260,11 +260,13 @@ def make_run(text, bold=False, size=None, font_east="宋体", font_ascii="Times 
     return r
 
 
-def make_para(runs=(), align=None, line=360, before=0, after=0, page_break_before=False):
-    """runs 可以是字符串或 w:r 元素。line 为行距（240=单倍）。"""
+def make_para(runs=(), align=None, line=360, before=0, after=0, page_break_before=False, keep_next=False):
+    """runs 可以是字符串或 w:r 元素。line 为行距（240=单倍）。keep_next：与下一段同页（用于标题）。"""
     from docx.oxml import OxmlElement
     p = OxmlElement("w:p")
     ppr = OxmlElement("w:pPr")
+    if keep_next:
+        ppr.append(OxmlElement("w:keepNext"))
     if page_break_before:
         ppr.append(OxmlElement("w:pageBreakBefore"))
     sp = OxmlElement("w:spacing")
