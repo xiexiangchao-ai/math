@@ -1,6 +1,6 @@
 """评分结果 → 题库 + 索引表。
 
-用法：python ingest.py <暂存目录...>      （如 ../题库/staging/六上-2526期末-上外附中）
+用法：python ingest.py <暂存目录...>      （如 ../六年级第一学期/题库/staging/六上-2526期末-上外附中；学期目录由路径自动确定）
       python ingest.py --all               （处理暂存区里所有已有 ratings.json 的试卷）
 
       python ingest.py --backfill <暂存目录>  （给索引表里已有、但缺片段文件的题补上片段和预览图）

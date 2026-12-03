@@ -1,5 +1,6 @@
 {
-  "bank_dir": "../题库",
+  "default_bank": "六年级第一学期",
+  "bank_name": "题库",
   "index_file": "题库索引.xlsx",
   "min_stars": 3,
   "wps_progid": "KWPS.Application",

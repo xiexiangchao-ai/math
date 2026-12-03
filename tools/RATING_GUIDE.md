@@ -1,6 +1,6 @@
 # 评分操作说明（给执行评分的 Claude / 子任务）
 
-`extract.py` 已经把试卷切好，放在 `题库/staging/<试卷编号>/` 下。你的任务是给分到你名下的每份试卷写一份 `ratings.json`。**只写 ratings.json，不改其他任何文件**：不改代码、不改知识点文件、不运行 `ingest.py`（`--check` 除外）。
+`extract.py` 已经把试卷切好，放在 `<学期目录>/题库/staging/<试卷编号>/` 下（例如 `六年级第一学期/题库/staging/…`）。你的任务是给分到你名下的每份试卷写一份 `ratings.json`。**只写 ratings.json，不改其他任何文件**：不改代码、不改知识点文件、不运行 `ingest.py`（`--check` 除外）。
 
 ## 一、先读这些
 1. `tools/README.md` 中的三节：“评分标准（提优价值）”、“PDF 题的转写约定（content）”、“一、录入新试卷”里 ratings.json 的字段表。
@@ -45,7 +45,7 @@
 ## 五、检查
 每份写完后，在 `tools/` 下运行：
 ```
-python ingest.py --check ../题库/staging/<试卷编号>
+python ingest.py --check ../<学期目录>/题库/staging/<试卷编号>
 ```
 有问题就修改到通过为止。这个命令只校验，不写入任何数据。
 
