@@ -164,6 +164,7 @@ def parse_filename(path, grade=None, term=None, school=None, exam=None):
     m_grade = re.search(r"([六七八九])年级", stem)
     m_term = re.search(r"第([一二])学期|([上下])学期", stem)
     m_exam = re.search(r"(期末|期中|月考|单元|阶段|开学|模拟)", stem)
+    m_month = re.search(r"\d{1,2}\s*月\s*(?:练|考|测)", stem)  # “3月练”这类月考卷
     if school is None:
         cut = min([m.start() for m in (m_year, m_grade) if m] or [len(stem)])
         school = stem[:cut]
@@ -181,7 +182,7 @@ def parse_filename(path, grade=None, term=None, school=None, exam=None):
         year=(m_year.group(1) + m_year.group(2)) if m_year else "",
         grade=grade or (m_grade.group(1) + "年级" if m_grade else "未知年级"),
         term=term or (t if m_term else ""),
-        exam=exam or (m_exam.group(1) if m_exam else "试卷"),
+        exam=exam or (m_exam.group(1) if m_exam else "月考" if m_month else "试卷"),
     )
 
 
