@@ -17,3 +17,6 @@ __pycache__/
 ~$*
 .DS_Store
 Thumbs.db
+
+# 压缩包
+*.zip
