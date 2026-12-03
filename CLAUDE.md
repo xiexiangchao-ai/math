@@ -11,4 +11,4 @@
 - 题库的权威数据是 `题库/题库索引.xlsx`，用户可能在里面手动改过内容，不要整表重写。
 - 运行 Python 时，在 `tools/` 目录下执行；Windows 控制台输出要用 UTF-8（脚本里已经处理）。
 - 用户会让其他 AI 按 `tools/REVIEW_GUIDE.md` 审核星级和答案，再把审核报告转给 Claude。Claude 要逐条看图独立判断哪些意见该采纳（星级以 README 的标准为准，答案要自己重新解一遍），给出采纳/不采纳及理由，经用户确认后再用 `rerate.py` 修改。不要照单全收。
-- 审核材料要保持最新：审核清单 `题库/review/packet.json` 在索引表每次写入后自动刷新，不用手动维护。修改星级标准时，只改 README 的“评分标准”一节；参照题放在 `config.json` 的 `review_anchors` 里，导出时如果提示参照题星级不符，要及时更新。`REVIEW_GUIDE.md` 只在审核流程或报告格式变化时才修改。
+- 审核材料要保持最新：审核清单 `题库/review/packet.json` 在索引表每次写入后自动刷新，不用手动维护。修改星级标准时，只改 README 的“评分标准”一节；参照题放在 `tools/anchors/`（题图 + anchors.json，不依赖题库，题库删掉也能用），增删后运行 `python anchors_doc.py`。`REVIEW_GUIDE.md` 只在审核流程或报告格式变化时才修改。

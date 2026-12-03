@@ -5,7 +5,7 @@
 ## 一、先读这些
 1. `tools/README.md` 中的三节：“评分标准（提优价值）”、“PDF 题的转写约定（content）”、“一、录入新试卷”里 ratings.json 的字段表。
 2. `tools/knowledge/<年级学期>.json`：知识点**只能**从这个文件里选。实在找不到合适的，就选最接近的一个，并在 reason 末尾写“（建议新增知识点：××）”。
-3. 校准用的参照题（先看图，再开始评）：`tools/config.json` 里的 `review_anchors`。参照题的图在 `题库/staging/<试卷编号>/<题目编号>.png`，如果已经入库，则在 `题库/questions/` 下。
+3. 校准用的参照题（先看图，再开始评）：`tools/anchors/README.md`，题图就在 `tools/anchors/` 目录里。
 
 ## 二、每份试卷的材料
 | 文件 | 内容 |

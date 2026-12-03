@@ -3,7 +3,7 @@
 用法：python review_packet.py        输出 题库/review/packet.json
 
 每道题包含：题目编号、所在工作表、当前星级与评分依据、知识点、预览图绝对路径、
-答案与提示、PDF 来源题的转写内容；另附参照题（config.json 的 review_anchors）用于校准尺度。
+答案与提示、PDF 来源题的转写内容；另附参照题（tools/anchors/，不依赖题库）用于校准尺度。
 索引表每次被工具写入后会自动调用 export_packet()，审核前再手动运行一次可同步 Excel 里的手工修改。
 审核说明见 REVIEW_GUIDE.md。
 """
@@ -43,20 +43,16 @@ def _item(r):
 
 
 def export_packet(quiet=False):
-    """返回警告列表（参照题缺失或星级与说明不符）。"""
+    """返回警告列表（参照题图片缺失）。"""
     rows = sorted(index.read_questions(), key=lambda r: str(r["题目编号"]))
     items = [_item(r) for r in rows]
-    by_id = {i["qid"]: i for i in items}
+    from anchors_doc import ANCHOR_DIR, load_anchors
     anchors, warnings = [], []
-    for qid, note in CONFIG.get("review_anchors", {}).items():
-        it = by_id.get(qid)
-        m = re.match(r"\s*(\d)", note)
-        if it is None:
-            warnings.append(f"参照题 {qid} 不在题库中")
-            continue
-        if m and int(m.group(1)) != it["stars"]:
-            warnings.append(f"参照题 {qid} 说明是 {m.group(1)}★，但当前星级是 {it['stars']}★，请更新 config.json 的 review_anchors")
-        anchors.append({"qid": qid, "stars": it["stars"], "why": note, "image": it["image"]})
+    for a in load_anchors():
+        img = os.path.join(ANCHOR_DIR, a["image"])
+        if not os.path.exists(img):
+            warnings.append(f"参照题图片不存在：{img}")
+        anchors.append({**a, "image": img})
     os.makedirs(os.path.dirname(PACKET_PATH), exist_ok=True)
     with open(PACKET_PATH, "w", encoding="utf-8") as f:
         json.dump({"min_stars": CONFIG.get("min_stars", 3), "count": len(items),
