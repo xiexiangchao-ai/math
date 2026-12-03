@@ -15,6 +15,7 @@ answers.json：{"<qid>": {"answer": "$x=3$", "hint": "一句话提示"}}，公�
 """
 import argparse
 import json
+import re
 import os
 import sys
 from collections import Counter
@@ -49,7 +50,10 @@ def space_lines(row, spec_space):
 def source_label(row):
     """如：上外期末17题 ★★★★。学校取前两个字，特殊简称在 config.json 的 school_short 里指定。"""
     school = str(row.get("学校") or row.get("来源试卷") or "")
-    short = CONFIG.get("school_short", {}).get(school, school[:2])
+    short = CONFIG.get("school_short", {}).get(school)
+    if short is None:  # 默认取前两个字，保留“1卷”“A卷”这类区分同区不同卷的后缀
+        m = re.search(r"([0-9A-Za-z一二三]+卷)$", school)
+        short = school[:2] + (m.group(1) if m else "")
     return f"{short}{row.get('考试类型') or ''}{row.get('原题号')}题 {'★' * stars_of(row)}"
 
 

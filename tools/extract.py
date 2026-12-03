@@ -156,9 +156,36 @@ def main():
         print("没有找到 docx / pdf 文件")
         return
     processed = index.processed_papers()
+    files = [f for f in files if args.force or sha1_of(f) not in processed]
+    files = skip_duplicate_papers(files, args)
     with WPS() as wps:
         for path in files:
             extract_one(path, wps, args, processed)
+
+
+def skip_duplicate_papers(files, args):
+    """整卷查重：和已处理的试卷、以及本批次的其他文件比较，同一份卷子只保留一个文件。"""
+    from paperdup import find_paper_duplicates, load_known, paper_fingerprint, save_known
+    known = load_known()
+    items = []
+    for f in files:
+        pid = parse_filename(f, grade=args.grade, term=args.term, school=args.school, exam=args.exam).paper_id
+        if pid in known and not args.force:
+            if known[pid].get("duplicate_of"):
+                continue  # 之前已判定为重复
+        items.append((pid, f, paper_fingerprint(f)))
+    dups = find_paper_duplicates(items, {k: v for k, v in known.items() if k not in {i[0] for i in items}})
+    keep = []
+    for pid, f, fps in items:
+        if pid in dups:
+            of, r = dups[pid]
+            print(f"跳过（与 {of} 是同一份试卷，{int(r * 100)}% 的题相同）：{os.path.basename(f)}")
+            known[pid] = {"file": os.path.basename(f), "fps": fps, "duplicate_of": of}
+        else:
+            known[pid] = {"file": os.path.basename(f), "fps": fps}
+            keep.append(f)
+    save_known(known)
+    return keep
 
 
 if __name__ == "__main__":

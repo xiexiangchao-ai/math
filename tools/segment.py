@@ -10,10 +10,102 @@ from docxfrag import body_children, el_text, is_empty
 CN_NUM = "一二三四五六七八九十"
 HEADING_RE = re.compile(rf"^\s*[{CN_NUM}]+\s*[、.．]")
 QSTART_RE = re.compile(r"^\s*(\d{1,2})\s*[.．、](?!\d)")
+# 学科网文档有时把题号后的“．”换成一张小图片（防复制），图片在文本里记作 \x00
+QSTART_IMG_RE = re.compile(r"^[\s\x00]*(\d{1,2})\s*(?:[.．、](?!\d)|\x00)")
+SECTION_WORD_RE = re.compile(r"^\s*(?:单项)?(?:选择|填空|计算|简答|解答|解方程|解下列|综合|作图|简便计算|探究|应用)")
 ANSWER_RE = re.compile(r"^\s*[【\[]?\s*(参考答案|答案与解析|答案解析|试题解析|答案)\s*[】\]]?\s*$")
 SUB_RE = re.compile(r"^\s*(?:[（(]\s*(\d{1,2})\s*[）)]|([①②③④⑤⑥⑦⑧]))")
 SCORE_EACH_RE = re.compile(r"每\s*(?:小\s*)?[题空]\s*(\d+)\s*分")
 SCORE_ONE_RE = re.compile(r"第\s*(\d+)\s*题\s*(\d+)\s*分")
+
+
+def is_heading(txt):
+    """大题标题：“一、选择题……”，或用 Word 自动编号、正文里没有“一、”的“选择题（本大题共6题……）”。"""
+    if len(txt) >= 80:
+        return False
+    if HEADING_RE.match(txt):
+        return True
+    return bool(SECTION_WORD_RE.match(txt)) and ("分" in txt or "题" in txt[:8])
+
+
+def _fix_number_image(p):
+    """题号后紧跟的防复制小图片换成“．”，这样题号能被识别，出卷时也能重新编号。"""
+    from docx.oxml import OxmlElement
+    seen_digit = False
+    for r in p.iter(qn("w:r")):
+        t = "".join(x.text or "" for x in r.iter(qn("w:t")))
+        if r.find(".//" + qn("w:drawing")) is not None or r.find(".//" + qn("w:pict")) is not None:
+            if not seen_digit:
+                continue  # 题号前面的图片（如插图）不动
+            for c in list(r):
+                if c.tag != qn("w:rPr"):
+                    r.remove(c)
+            tt = OxmlElement("w:t")
+            tt.text = "．"
+            r.append(tt)
+            return True
+        if t.strip():
+            if not re.fullmatch(r"\s*\d+\s*", t):
+                return False
+            seen_digit = True
+    return False
+
+
+def split_multi_question_paragraphs(doc):
+    """把“7. 计算……    8. 计算……    9. 计算……”这种一段里写了好几道题的段落拆开。"""
+    import copy
+    body = doc.element.body
+    for p in list(body.iterchildren(qn("w:p"))):
+        runs = [r for r in p if r.tag == qn("w:r")]
+        texts = ["".join((x.text or "") if x.tag == qn("w:t") else " " for x in r
+                         if x.tag in (qn("w:t"), qn("w:tab"))) for r in runs]
+        full = "".join(texts)
+        m = QSTART_RE.match(full)
+        if not m:
+            continue
+        n, cuts = int(m.group(1)), []
+        for mm in re.finditer(r"(?<=[\s　])(\d{1,2})\s*[.．](?!\d)", full):
+            if int(mm.group(1)) == n + 1:
+                cuts.append(mm.start(1))
+                n += 1
+        if not cuts:
+            continue
+        # 找到每个切点所在的 run，必要时把 run 一分为二
+        offsets, pos = [], 0
+        for t in texts:
+            offsets.append(pos)
+            pos += len(t)
+        groups, cur = [], []
+        cut_iter = iter(cuts + [None])
+        nxt = next(cut_iter)
+        for r, t, off in zip(runs, texts, offsets):
+            while nxt is not None and off <= nxt < off + max(len(t), 1) and t:
+                k = nxt - off
+                if k > 0 and len(r.findall(qn("w:t"))) == 1 and r.find(qn("w:tab")) is None:
+                    head = copy.deepcopy(r)
+                    head.find(qn("w:t")).text = t[:k]
+                    r.find(qn("w:t")).text = t[k:]
+                    r.find(qn("w:t")).set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+                    cur.append(head)
+                    off, t = nxt, t[k:]
+                groups.append(cur)
+                cur = []
+                nxt = next(cut_iter)
+            cur.append(r)
+        groups.append(cur)
+        anchor = p
+        for g in groups[1:]:
+            newp = copy.deepcopy(p)
+            for r in [c for c in newp if c.tag == qn("w:r")]:
+                newp.remove(r)
+            for r in g:
+                newp.append(r)
+            anchor.addnext(newp)
+            anchor = newp
+        for c in [c for c in p if c.tag == qn("w:r")]:
+            p.remove(c)
+        for r in groups[0]:
+            p.append(r)
 
 
 @dataclass
@@ -54,21 +146,39 @@ class PaperInfo:
 
 
 def parse_filename(path, grade=None, term=None, school=None, exam=None):
+    """从文件名解析学校、学年、年级、学期、考试类型。支持两类命名：
+    “数学1卷｜宝山区多校联考25-26学年第一学期六年级期末考”
+    “精品解析：上海市虹口区2025-2026学年上学期六年级期末数学试卷（原卷版）”
+    """
     name = os.path.splitext(os.path.basename(path))[0]
-    stem = re.split(r"[｜|]", name)[-1]
-    m_year = re.search(r"(\d{2})\s*[-－~]\s*(\d{2})\s*学年", stem)
+    parts = re.split(r"[｜|]", name)
+    stem = parts[-1]
+    variant = ""
+    if len(parts) > 1:
+        m_var = re.search(r"([0-9A-Za-z一二三]+)卷", parts[0])
+        variant = m_var.group(1) + "卷" if m_var else ""
+    stem = re.sub(r"^精品解析[:：]", "", stem)
+    m_year = re.search(r"(?:20)?(\d{2})\s*[-－~—]+\s*(?:20)?(\d{2})(?=\s*(?:学年|[六七八九]年级|$|\D))", stem)
     m_grade = re.search(r"([六七八九])年级", stem)
-    m_term = re.search(r"第([一二])学期", stem)
+    m_term = re.search(r"第([一二])学期|([上下])学期", stem)
     m_exam = re.search(r"(期末|期中|月考|单元|阶段|开学|模拟)", stem)
     if school is None:
-        cut = m_year.start() if m_year else (m_grade.start() if m_grade else len(stem))
-        school = stem[:cut].strip(" -_") or stem
+        cut = min([m.start() for m in (m_year, m_grade) if m] or [len(stem)])
+        school = stem[:cut]
+        # 去掉“上海市”前缀（后面是区县、或重复写了“上海”时），保留“上海外国语大学……”这类校名本身的“上海”
+        school = re.sub(r"^上海(?=上海)", "", school)
+        school = re.sub(r"^上海市(?=上海|\S{1,3}[区县])", "", school)
+        school = re.sub(r"[（(][^）)]*[）)]", "", school).strip(" -_") or stem
+        school += variant
+    if m_term:
+        t = m_term.group(1) or m_term.group(2)
+        t = {"一": "上", "二": "下"}.get(t, t)
     return PaperInfo(
         path=path,
         school=school,
         year=(m_year.group(1) + m_year.group(2)) if m_year else "",
         grade=grade or (m_grade.group(1) + "年级" if m_grade else "未知年级"),
-        term=term or ({"一": "上", "二": "下"}[m_term.group(1)] if m_term else ""),
+        term=term or (t if m_term else ""),
         exam=exam or (m_exam.group(1) if m_exam else "试卷"),
     )
 
@@ -122,11 +232,12 @@ def segment(doc):
         questions.append(cur)
         cur = None
 
+    split_multi_question_paragraphs(doc)
     for el in body_children(doc):
         txt = el_text(el, eq="", img="") if el.tag == qn("w:p") else ""
         if el.tag == qn("w:p") and ANSWER_RE.match(txt):
             break
-        if el.tag == qn("w:p") and HEADING_RE.match(txt) and len(txt) < 80:
+        if el.tag == qn("w:p") and not QSTART_RE.match(txt) and is_heading(txt):
             close()
             section = txt.strip()
             stype = section_type_of(section)
@@ -135,6 +246,11 @@ def segment(doc):
             score_one = {int(a): int(b) for a, b in SCORE_ONE_RE.findall(section)}
             continue
         m = QSTART_RE.match(txt) if el.tag == qn("w:p") else None
+        if el.tag == qn("w:p") and not (m and int(m.group(1)) == expect):
+            mi = QSTART_IMG_RE.match(el_text(el, eq="", img="\x00"))
+            if mi and section and int(mi.group(1)) == expect and _fix_number_image(el):
+                txt = el_text(el, eq="", img="")
+                m = QSTART_RE.match(txt)
         if m and section and int(m.group(1)) == expect:
             close()
             no = int(m.group(1))

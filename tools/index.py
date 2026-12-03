@@ -167,7 +167,7 @@ def update_questions(changes, min_stars, exists=lambda rel: True, path=INDEX_PAT
             if qid in changes:
                 found.add(qid)
                 for k, v in changes[qid].items():
-                    ws.cell(row=r, column=col[k], value=v)
+                    ws.cell(row=r, column=col[k]).value = v  # value=None 时 cell(...) 不会写入，必须直接赋值
                 new = ws.cell(row=r, column=col["星级"]).value
                 note = f"{qid}：" + (f"{old}★ → {new}★" if old != new else "已更新")
             try:
@@ -179,7 +179,7 @@ def update_questions(changes, min_stars, exists=lambda rel: True, path=INDEX_PAT
                 note = note or f"{qid}：{stars}★"
                 frag = ws.cell(row=r, column=col["片段文件"]).value if "片段文件" in col else None
                 if target == BANK_SHEET and not (frag and exists(frag)):
-                    note += "（缺少片段文件，无法入库，请重新 extract 该试卷后 ingest --backfill）"
+                    note += "（缺少片段文件，暂不能出卷：PDF 题请用 rerate.py 补 content 转写，docx 题请重新 extract 后 ingest --backfill）"
                 else:
                     moves.append((sheet, r, target))
                     note += f"，移到「{target}」"

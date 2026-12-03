@@ -54,8 +54,10 @@ def validate(pending, ratings, knowledge):
                 errors.append(f"{qid}: 知识点 {k} 不在 knowledge/{pending['paper']['grade']}{pending['paper']['term']}.json 中")
         if q.get("source") == "pdf":
             from textdoc import check_content
+            high = isinstance(r.get("stars"), int) and r["stars"] >= CONFIG.get("min_stars", 3)
             if not r.get("content"):
-                errors.append(f"{qid}: PDF 来源的题必须在 content 里完整转写题目")
+                if high:
+                    errors.append(f"{qid}: PDF 来源、{r['stars']}★ 的题必须在 content 里完整转写题目")
             else:
                 errors += [f"{qid}: {p}" for p in check_content(r["content"], len(q.get("figures", [])), q["no"])]
         if isinstance(r.get("stars"), int) and r["stars"] >= CONFIG.get("min_stars", 3) and not r.get("answer"):
@@ -89,7 +91,8 @@ def make_row(paper, q, r, dup_of=None):
 
 
 def copy_files(q):
-    shutil.copy2(bank_abs(q["fragment"]), os.path.join(QUESTIONS_DIR, q["qid"] + ".docx"))
+    if os.path.exists(bank_abs(q["fragment"])):
+        shutil.copy2(bank_abs(q["fragment"]), os.path.join(QUESTIONS_DIR, q["qid"] + ".docx"))
     shutil.copy2(bank_abs(q["image"]), os.path.join(QUESTIONS_DIR, q["qid"] + ".png"))
     for f in q.get("figures", []):  # PDF 题裁出的图形，重建片段时要用
         shutil.copy2(bank_abs(f["path"]), os.path.join(QUESTIONS_DIR, os.path.basename(f["path"])))
@@ -123,6 +126,8 @@ def build_pdf_fragments(pending, ratings):
     for q in pending["questions"]:
         if q.get("source") != "pdf":
             continue
+        if not ratings[q["qid"]].get("content"):
+            continue  # 低星 PDF 题不转写，没有片段；以后升星时再补转写
         figs = [{"path": bank_abs(f["path"]), "w": f["w"], "h": f["h"]} for f in q.get("figures", [])]
         build_fragment(ratings[q["qid"]]["content"], figs, bank_abs(q["fragment"]))
 
@@ -133,7 +138,8 @@ def check_duplicates(pending):
     existing = [(str(r["题目编号"]), fingerprint(bank_abs(r["片段文件"])))
                 for r in index.read_questions()
                 if r.get("片段文件") and os.path.exists(bank_abs(r["片段文件"]))]
-    items = [(q["qid"], fingerprint(bank_abs(q["fragment"]))) for q in pending["questions"]]
+    items = [(q["qid"], fingerprint(bank_abs(q["fragment"]))) for q in pending["questions"]
+             if os.path.exists(bank_abs(q["fragment"]))]
     sure = {}
     for qid, dup, ratio, ok in find_duplicates(items, existing):
         print(f"   {'重复' if ok else '疑似重复（请看图确认，确认后在 ratings.json 写 "dup"）'}："
@@ -161,6 +167,39 @@ def backfill(stage):
         index.update_questions(changes, CONFIG.get("min_stars", 3))
     print(f"== {pending['paper']['paper_id']}：补齐 {len(changes)} 题的片段文件")
     shutil.rmtree(stage)
+    return True
+
+
+def check(stage):
+    """只校验，不写任何东西。PDF 转写会试生成到临时文件，以发现公式写法错误。"""
+    import tempfile
+    from textdoc import build_fragment
+    with open(os.path.join(stage, "pending.json"), encoding="utf-8") as f:
+        pending = json.load(f)
+    rpath = os.path.join(stage, "ratings.json")
+    if not os.path.exists(rpath):
+        print(f"缺少 ratings.json：{stage}")
+        return False
+    with open(rpath, encoding="utf-8") as f:
+        ratings = json.load(f)
+    paper = pending["paper"]
+    errors = validate(pending, ratings, load_knowledge(paper["grade"] + paper["term"]))
+    for q in pending["questions"]:
+        r = ratings.get(q["qid"]) or {}
+        if q.get("source") == "pdf" and r.get("content"):
+            figs = [{"path": bank_abs(f["path"]), "w": f["w"], "h": f["h"]} for f in q.get("figures", [])]
+            try:
+                with tempfile.TemporaryDirectory() as d:
+                    build_fragment(r["content"], figs, os.path.join(d, "t.docx"))
+            except Exception as e:
+                errors.append(f"{q['qid']}: 转写无法生成 docx：{e}")
+    n3 = sum(1 for r in ratings.values() if isinstance(r.get("stars"), int) and r["stars"] >= CONFIG.get("min_stars", 3))
+    if errors:
+        print(f"✗ {paper['paper_id']}：{len(errors)} 个问题")
+        for e in errors:
+            print("   ! " + e)
+        return False
+    print(f"✓ {paper['paper_id']}：{len(ratings)} 题校验通过，其中 ≥3★ {n3} 题")
     return True
 
 
@@ -216,9 +255,13 @@ def main():
     ap.add_argument("--all", action="store_true")
     ap.add_argument("--keep-staging", action="store_true")
     ap.add_argument("--backfill", action="store_true", help="只给已有题补片段文件，不评分")
+    ap.add_argument("--check", action="store_true", help="只校验 ratings.json（含 PDF 转写试生成），不入库")
     ap.add_argument("--rebuild", nargs="*", metavar="题目编号", help="按「转写」重新生成 PDF 题的片段（不写编号表示全部）")
     ap.add_argument("--remove", metavar="试卷编号", help="撤销一份试卷的入库")
     args = ap.parse_args()
+    if args.check:
+        ok = all(check(s) for s in (args.stages or sorted(glob.glob(os.path.join(STAGING_DIR, "*")))))
+        sys.exit(0 if ok else 1)
     if args.rebuild is not None or args.remove:
         try:
             rebuild(set(args.rebuild)) if args.rebuild is not None else remove(args.remove)

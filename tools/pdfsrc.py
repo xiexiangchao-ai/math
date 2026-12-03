@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 import pymupdf
 
 from common import CONFIG
-from segment import (ANSWER_RE, HEADING_RE, QSTART_RE, SCORE_EACH_RE, SCORE_ONE_RE, SUB_RE, qtype_of,
+from segment import (ANSWER_RE, HEADING_RE, QSTART_RE, is_heading, SCORE_EACH_RE, SCORE_ONE_RE, SUB_RE, qtype_of,
                      section_type_of)
 
 MIN_FIG = 20  # 矢量图形两边都要达到 1.5 倍这个尺寸（pt），否则视为分数线、绝对值线等公式符号
@@ -130,11 +130,12 @@ def segment_pdf(path):
         if ANSWER_RE.match(t):
             marks.append((l, "end", None))
             break
-        if HEADING_RE.match(t) and len(t) < 80:
+        if not QSTART_RE.match(t) and is_heading(t):
             marks.append((l, "heading", t))
             continue
         m = QSTART_RE.match(t)
-        if m and int(m.group(1)) == expect:
+        # 第一个大题标题之前的编号（如“考生注意：1. 本试卷……”）不是题目
+        if m and int(m.group(1)) == expect and any(k == "heading" for _, k, _ in marks):
             marks.append((l, "q", int(m.group(1))))
             expect += 1
 

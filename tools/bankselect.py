@@ -117,7 +117,9 @@ def load_bank(warn=True):
             continue
         out.append(r)
     if warn and no_frag:
-        print(f"   ! 这些题星级够了但缺片段文件，暂时不能出卷（需重新 extract 后 ingest --backfill）：{no_frag}")
+        print(f"   ! 这些题星级够了但缺片段文件，暂时不能出卷：{no_frag}\n"
+              f"     PDF 来源的低星题入库时没有转写：看图写好转写后用 rerate.py 的 content 字段补上；"
+              f"docx 来源的：重新 extract 该试卷后 ingest --backfill")
     return out
 
 
