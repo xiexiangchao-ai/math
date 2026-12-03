@@ -178,6 +178,9 @@ def update_questions(changes, min_stars, exists=lambda rel: True, path=INDEX_PAT
             if target != sheet:
                 note = note or f"{qid}：{stars}★"
                 frag = ws.cell(row=r, column=col["片段文件"]).value if "片段文件" in col else None
+                is_dup = "重复于" in col and ws.cell(row=r, column=col["重复于"]).value
+                if target == BANK_SHEET and not (frag and exists(frag)) and is_dup:
+                    continue  # 重复题不出卷，没有片段也无所谓，留在原表即可
                 if target == BANK_SHEET and not (frag and exists(frag)):
                     note += "（缺少片段文件，暂不能出卷：PDF 题请用 rerate.py 补 content 转写，docx 题请重新 extract 后 ingest --backfill）"
                 else:
