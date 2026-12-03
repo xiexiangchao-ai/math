@@ -3,7 +3,7 @@
 用法：python rerate.py changes.json
 
 changes.json：{"<题目编号>": {"stars": 2, "reason": "...", "difficulty": "中档"}}
-字段可选：stars、reason、difficulty、qtype、methods（列表）、space（留白行数）、
+字段可选：stars、reason、difficulty、qtype、methods（列表）、knowledge（列表，同评分时的写法）、space（留白行数）、
           answer、hint、dup（重复于哪道题的编号，写空字符串表示取消标记）、
           content（PDF 题的转写，写了会按它重新生成题目片段；低星 PDF 题升星时必须补上）。
 只改对应单元格，不移动行；是否可出卷由星级和重复于决定。
@@ -25,6 +25,9 @@ def to_columns(change):
     for k, v in change.items():
         if k == "methods":
             cols["思想方法"] = "；".join(v)
+        elif k == "knowledge":  # ["章/知识点", ...]，第一项为主知识点
+            cols["章"], cols["主知识点"] = v[0].split("/", 1)
+            cols["其他知识点"] = "；".join(v[1:]) or None
         elif k in FIELD_MAP:
             cols[FIELD_MAP[k]] = v if v != "" else None
         else:

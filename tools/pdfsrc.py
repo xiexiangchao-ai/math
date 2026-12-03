@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 import pymupdf
 
 from common import CONFIG
-from segment import (ANSWER_RE, HEADING_RE, QSTART_RE, is_heading, SCORE_EACH_RE, SCORE_ONE_RE, SUB_RE, qtype_of,
+from segment import (ANSWER_RE, HEADING_RE, PART_RE, QSTART_RE, is_heading, SCORE_EACH_RE, SCORE_ONE_RE, SUB_RE, qtype_of,
                      section_type_of)
 
 MIN_FIG = 20  # 矢量图形两边都要达到 1.5 倍这个尺寸（pt），否则视为分数线、绝对值线等公式符号
@@ -124,9 +124,12 @@ def segment_pdf(path):
     marks = []  # (行, 类型, 数据)
     expect = 1
     for l in lines:
+        t = l.text.strip()
+        if len(t) < 40 and PART_RE.match(t):  # 分卷标记常居中，先于缩进判断；只作上一题的终点
+            marks.append((l, "part", None))
+            continue
         if l.rect.x0 > left + 12:
             continue
-        t = l.text.strip()
         if ANSWER_RE.match(t):
             marks.append((l, "end", None))
             break

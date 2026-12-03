@@ -13,6 +13,8 @@ QSTART_RE = re.compile(r"^\s*(\d{1,2})\s*[.．、](?!\d)")
 # 学科网文档有时把题号后的“．”换成一张小图片（防复制），图片在文本里记作 \x00
 QSTART_IMG_RE = re.compile(r"^[\s\x00]*(\d{1,2})\s*(?:[.．、](?!\d)|\x00)")
 SECTION_WORD_RE = re.compile(r"^\s*(?:单项)?(?:选择|填空|计算|简答|解答|解方程|解下列|综合|作图|简便计算|探究|应用)")
+# “【第二卷，共4道题，满分20分】”这类分卷标记：只结束上一题，不改变当前大题
+PART_RE = re.compile(r"^\s*[【\[（(]?\s*第\s*[一二三四ⅠⅡⅢ1-4]\s*(?:卷|部分)")
 ANSWER_RE = re.compile(r"^\s*[【\[]?\s*(参考答案|答案与解析|答案解析|试题解析|答案)\s*[】\]]?\s*$")
 SUB_RE = re.compile(r"^\s*(?:[（(]\s*(\d{1,2})\s*[）)]|([①②③④⑤⑥⑦⑧]))")
 SCORE_EACH_RE = re.compile(r"每\s*(?:小\s*)?[题空]\s*(\d+)\s*分")
@@ -244,6 +246,9 @@ def segment(doc):
             m = SCORE_EACH_RE.search(section)
             score_each = int(m.group(1)) if m else None
             score_one = {int(a): int(b) for a, b in SCORE_ONE_RE.findall(section)}
+            continue
+        if el.tag == qn("w:p") and len(txt) < 40 and PART_RE.match(txt):
+            close()
             continue
         m = QSTART_RE.match(txt) if el.tag == qn("w:p") else None
         if el.tag == qn("w:p") and not (m and int(m.group(1)) == expect):
