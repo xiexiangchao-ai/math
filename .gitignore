@@ -1,0 +1,14 @@
+# 生成的题库数据（索引表、题目片段、输出的试卷）
+题库/
+
+# 原始试卷
+期末/
+*.docx
+*.pdf
+
+# Python / 系统 / Office 临时文件
+__pycache__/
+*.pyc
+~$*
+.DS_Store
+Thumbs.db

@@ -1,0 +1,23 @@
+{
+  "bank_dir": "../题库",
+  "index_file": "题库索引.xlsx",
+  "min_stars": 3,
+  "wps_progid": "KWPS.Application",
+  "render_zoom": 2.0,
+  "convert_mathtype": true,
+  "pdf_watermarks": ["学科网", "公众号", "zxxk", "组卷网", "www\\.", "第\\s*\\d+\\s*页"],
+  "school_short": {"华东师范大学第二附属中学": "华二"},
+  "section_order": ["选择", "填空", "计算", "解方程", "解答"],
+  "section_titles": {
+    "选择": "选择题",
+    "填空": "填空题",
+    "计算": "计算题",
+    "解方程": "解方程",
+    "解答": "解答题"
+  },
+  "answer_space": {
+    "计算": {"base": 0, "per_sub": 3, "max": 6},
+    "解方程": {"base": 0, "per_sub": 3, "max": 6},
+    "解答": {"base": 3, "per_sub": 2, "bonus_stars": 5, "bonus": 2, "max": 10}
+  }
+}

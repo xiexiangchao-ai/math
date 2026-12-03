@@ -1,0 +1,268 @@
+"""按条件从索引表筛题，生成提优卷 docx（题目保留原 MathType 公式，文末附答案与提示）。
+
+用法：
+  python compose.py --rule "方程:3+" --rule "线段与角:4" --title "方程与线段角提优卷" --dry-run
+  python compose.py --rule "方程:3+" --rule "线段与角:4" --title "..." --answers answers.json
+  python compose.py spec.json
+
+spec.json（字段均可选）：
+  {"title": "...", "subtitle": "...", "rules": ["方程:3+", {"topic": "线段与角", "stars": "4"}],
+   "qids": [...额外指定的题...], "exclude": [...], "match": "any",
+   "answers": "answers.json", "output": "xxx.docx", "space": {"<qid>": 行数}, "scores": {"选择": 3}}
+
+--dry-run 只列出选中的题并生成答案模板 <输出名>.answers.template.json，不出卷。
+answers.json：{"<qid>": {"answer": "$x=3$", "hint": "一句话提示"}}，公式写在 $...$ 里。
+"""
+import argparse
+import json
+import os
+import sys
+from collections import Counter
+
+from docx import Document
+
+from bankselect import load_bank, paper_order, parse_rule, rule_from_dict, select, stars_of
+from common import CONFIG, OUTPUT_DIR, bank_abs, utf8_stdout
+from docxfrag import (Copier, append_body, body_children, fix_drawing_ids, make_para, make_run, new_doc_from,
+                      prune_rels, renumber)
+from omml import rich_content
+
+CN = "一二三四五六七八九十"
+
+
+def space_lines(row, spec_space):
+    qid = str(row["题目编号"])
+    if qid in spec_space:
+        return int(spec_space[qid])
+    if row.get("留白行数") not in (None, ""):
+        return int(row["留白行数"])
+    rule = CONFIG["answer_space"].get(row.get("题型"))
+    if not rule:
+        return 0
+    n_sub = max(int(row.get("小问数") or 0), 1)
+    lines = rule.get("base", 0) + rule.get("per_sub", 0) * n_sub
+    if stars_of(row) >= rule.get("bonus_stars", 99):
+        lines += rule.get("bonus", 0)
+    return min(lines, rule.get("max", lines))
+
+
+def source_label(row):
+    """如：上外期末17题 ★★★★。学校取前两个字，特殊简称在 config.json 的 school_short 里指定。"""
+    school = str(row.get("学校") or row.get("来源试卷") or "")
+    short = CONFIG.get("school_short", {}).get(school, school[:2])
+    return f"{short}{row.get('考试类型') or ''}{row.get('原题号')}题 {'★' * stars_of(row)}"
+
+
+def collect_answers(rows, apath, base_dir):
+    """答案以索引表为准；answers 文件里写了的题覆盖表里的（用于补缺或订正）。"""
+    answers = {str(r["题目编号"]): {"answer": r.get("答案"), "hint": r.get("提示")} for r in rows if r.get("答案")}
+    file_answers = {}
+    if apath:
+        if not os.path.isabs(apath):
+            apath = os.path.join(base_dir, apath)
+        with open(apath, encoding="utf-8") as f:
+            file_answers = {k: v for k, v in json.load(f).items() if v.get("answer")}
+        answers.update(file_answers)
+    return answers, file_answers
+
+
+def save_answers_to_index(rows, file_answers):
+    """把 answers 文件里新补 / 订正的答案写回索引表，下次出卷直接用。"""
+    import index
+    by_id = {str(r["题目编号"]): r for r in rows}
+    changes = {}
+    for qid, a in file_answers.items():
+        r = by_id.get(qid)
+        if r is not None and (r.get("答案"), r.get("提示")) != (a.get("answer"), a.get("hint") or None):
+            changes[qid] = {"答案": a["answer"], "提示": a.get("hint") or None}
+    if not changes:
+        return
+    try:
+        index.update_questions(changes, CONFIG.get("min_stars", 3))
+        print(f"已把 {len(changes)} 题的答案写回索引表")
+    except index.IndexLocked as e:
+        print(f"   ! 答案没能写回索引表：{e}")
+
+
+def sync_index():
+    """把 Excel 里改过星级的行移到对应工作表（索引表被占用时跳过，不影响出卷）。"""
+    import index
+    from common import bank_abs
+    try:
+        report, _ = index.update_questions({}, CONFIG.get("min_stars", 3),
+                                           exists=lambda rel: os.path.exists(bank_abs(rel)))
+        for line in report:
+            print("   索引表同步：" + line)
+    except index.IndexLocked:
+        pass
+
+
+def group_sections(rows):
+    sections = []
+    for row in rows:
+        t = row.get("题型")
+        if not sections or sections[-1][0] != t:
+            sections.append((t, []))
+        sections[-1][1].append(row)
+    return sections
+
+
+def build(rows, title, subtitle, answers, spec_space, scores, out_path, convert_math=True):
+    frags = {str(r["题目编号"]): bank_abs(r["片段文件"]) for r in rows}
+    missing = [q for q, p in frags.items() if not os.path.exists(p)]
+    if missing:
+        raise SystemExit(f"片段文件不存在：{missing}")
+
+    doc = new_doc_from(frags[str(rows[0]["题目编号"])])
+    append_body(doc, make_para([make_run(title, bold=True, size=16, font_east="黑体")], align="center", after=120))
+    if subtitle:
+        append_body(doc, make_para([make_run(subtitle, size=10.5)], align="center", after=120))
+    append_body(doc, make_para([make_run("姓名：____________　班级：____________　得分：________", size=10.5)],
+                               align="center", after=200))
+
+    no = 0
+    numbered = []  # (题号, row)
+    for si, (qtype, items) in enumerate(group_sections(rows)):
+        name = CONFIG["section_titles"].get(qtype, qtype)
+        info = f"（共 {len(items)} 题"
+        if scores.get(qtype):
+            info += f"，每题 {scores[qtype]} 分"
+        info += "）"
+        append_body(doc, make_para([make_run(f"{CN[si]}、{name}{info}", bold=True, size=12, font_east="黑体")],
+                                   before=200, after=100))
+        for row in items:
+            no += 1
+            qid = str(row["题目编号"])
+            src = Document(frags[qid])
+            new = Copier(src, doc).copy(body_children(src))
+            if not any(renumber(el, no) for el in new[:2]):
+                print(f"   ! {qid} 没找到题号，未重新编号")
+            for _ in range(space_lines(row, spec_space)):
+                append_body(doc, make_para([], line=360))
+            numbered.append((no, row))
+
+    # 文末答案
+    append_body(doc, make_para([make_run("参考答案与提示", bold=True, size=14, font_east="黑体")],
+                               align="center", page_break_before=True, after=60))
+    append_body(doc, make_para([make_run("（答案由 AI 生成，请核对后使用）", size=9, color="808080")],
+                               align="center", after=120))
+    lacking = []
+    for n, row in numbered:
+        a = answers.get(str(row["题目编号"]))
+        p = make_para([make_run(f"{n}．", bold=True, size=10.5),
+                       make_run(f"〔{source_label(row)}〕", size=9, color="808080")], line=300, after=40)
+        if a and a.get("answer"):
+            for el in rich_content(a["answer"]):
+                p.append(el)
+            if a.get("hint"):
+                p.append(make_run("　【提示】", size=10.5, color="595959"))
+                for el in rich_content(a["hint"]):
+                    p.append(el)
+        else:
+            lacking.append(str(row["题目编号"]))
+            p.append(make_run("（暂无答案）", size=10.5, color="C00000"))
+        append_body(doc, p)
+
+    if convert_math:
+        # MathType 对象 → Word 原生公式，转换失败的保留原对象
+        from mathtype import convert_document
+        ok, failed = convert_document(doc)
+        prune_rels(doc)
+        print(f"公式转换：{ok} 个转为可编辑公式" + (f"，{len(failed)} 个保留为 MathType：{failed}" if failed else ""))
+    fix_drawing_ids(doc)
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    doc.save(out_path)
+    return numbered, lacking
+
+
+def summarize(rows):
+    print(f"共 {len(rows)} 题；星级：" + "，".join(f"{s}★ {n}" for s, n in sorted(Counter(stars_of(r) for r in rows).items()))
+          + "；题型：" + "，".join(f"{t} {n}" for t, n in Counter(r.get("题型") for r in rows).items()))
+    print("章：" + "，".join(f"{c} {n}" for c, n in Counter(r.get("章") for r in rows).items()))
+
+
+def main():
+    utf8_stdout()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("spec", nargs="?")
+    ap.add_argument("--rule", action="append", default=[])
+    ap.add_argument("--qtype", action="append", default=[])
+    ap.add_argument("--method", action="append", default=[])
+    ap.add_argument("--grade", default="")
+    ap.add_argument("--match", choices=["any", "primary"])
+    ap.add_argument("--title")
+    ap.add_argument("--subtitle")
+    ap.add_argument("--out")
+    ap.add_argument("--answers")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--no-pdf", action="store_true")
+    ap.add_argument("--keep-mathtype", action="store_true", help="保留原 MathType 对象，不转成 Word 公式")
+    args = ap.parse_args()
+
+    spec = {}
+    base_dir = os.getcwd()
+    if args.spec:
+        with open(args.spec, encoding="utf-8") as f:
+            spec = json.load(f)
+        base_dir = os.path.dirname(os.path.abspath(args.spec))
+
+    rules = [parse_rule(r, args.qtype, args.method, args.grade) for r in args.rule]
+    for r in spec.get("rules", []):
+        rules.append(parse_rule(r) if isinstance(r, str) else rule_from_dict(r))
+    match = args.match or spec.get("match", "any")
+    sync_index()
+    bank = load_bank()
+    rows = select(rules, match, bank, exclude=spec.get("exclude", [])) if rules else []
+    have = {str(r["题目编号"]) for r in rows}
+    by_id = {str(r["题目编号"]): r for r in bank}
+    for qid in spec.get("qids", []):
+        if qid not in by_id:
+            print(f"   ! 题库中没有 {qid}")
+        elif qid not in have:
+            rows.append(by_id[qid])
+            have.add(qid)
+    if not rows:
+        raise SystemExit("没有符合条件的题目")
+    rows = paper_order(rows)
+
+    title = args.title or spec.get("title") or "提优练习卷"
+    out = args.out or spec.get("output") or os.path.join(OUTPUT_DIR, f"{title}.docx")
+    if not os.path.isabs(out):
+        out = os.path.join(base_dir, out)
+    print("条件：" + "  ∪  ".join(str(r) for r in rules) + (f"  + 指定 {len(spec.get('qids', []))} 题" if spec.get("qids") else ""))
+    summarize(rows)
+
+    if args.dry_run:
+        template = {}
+        for i, r in enumerate(rows, 1):
+            qid = str(r["题目编号"])
+            has = "" if r.get("答案") else "  [缺答案]"
+            print(f"{i:>3}. {qid:<28} {'★' * stars_of(r):<5} {r.get('题型'):<3} {bank_abs(r['预览图'])}{has}")
+            if not r.get("答案"):
+                template[qid] = {"no": i, "answer": "", "hint": ""}
+        if template:
+            tpath = os.path.splitext(out)[0] + ".answers.json"
+            os.makedirs(os.path.dirname(tpath), exist_ok=True)
+            with open(tpath, "w", encoding="utf-8") as f:
+                json.dump(template, f, ensure_ascii=False, indent=1)
+            print(f"{len(template)} 题缺答案，请补到：{tpath}（出卷时加 --answers，补的答案会写回索引表）")
+        else:
+            print("所有题的答案都已在索引表中")
+        return
+
+    answers, file_answers = collect_answers(rows, args.answers or spec.get("answers"), base_dir)
+    numbered, lacking = build(rows, title, args.subtitle or spec.get("subtitle", ""), answers,
+                              spec.get("space", {}), spec.get("scores", {}), out,
+                              convert_math=not args.keep_mathtype and CONFIG.get("convert_mathtype", True))
+    print(f"已生成：{out}")
+    save_answers_to_index(rows, file_answers)
+    if lacking:
+        print(f"   ! {len(lacking)} 题没有答案：{lacking}")
+    if not args.no_pdf:
+        from render import to_pdf
+        pdf = to_pdf(out, os.path.splitext(out)[0] + ".pdf")
+        print(f"PDF 预览：{pdf}")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

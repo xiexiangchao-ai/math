@@ -1,0 +1,301 @@
+"""docx 片段的抽取、复制、合并。
+
+核心是 copy_elements：把一个文档里的若干 body 元素（段落、表格）复制到另一个文档，
+同时克隆它们引用的图片 / MathType OLE 对象等部件并重写 rId，保证复制后公式仍可编辑。
+"""
+import copy
+import re
+
+from docx import Document
+from docx.opc.packuri import PackURI
+from docx.opc.part import Part
+from docx.oxml.ns import qn
+
+NS_R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+NS_W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+# 这些关系类型的部件属于正文内容，清空正文后如果不再被引用就删掉
+CONTENT_RELTYPE_SUFFIXES = ("/image", "/oleObject", "/hyperlink", "/package", "/chart", "/diagramData")
+
+
+# ---------------------------------------------------------------- 基础工具
+
+def body_of(doc):
+    return doc.element.body
+
+
+def body_children(doc):
+    """正文里除 sectPr 以外的子元素。"""
+    return [el for el in body_of(doc).iterchildren() if el.tag != qn("w:sectPr")]
+
+
+def append_body(doc, el):
+    """把元素追加到正文末尾（sectPr 之前）。"""
+    body = body_of(doc)
+    sect = body.find(qn("w:sectPr"))
+    if sect is not None:
+        sect.addprevious(el)
+    else:
+        body.append(el)
+    return el
+
+
+def el_text(el, eq="[公式]", img="[图]"):
+    """元素的纯文本，公式和图片用占位符代替。"""
+    out = []
+    for node in el.iter():
+        tag = node.tag
+        if tag == qn("w:t"):
+            out.append(node.text or "")
+        elif tag == qn("w:tab"):
+            out.append(" ")
+        elif tag == qn("w:object") and eq:
+            out.append(eq)
+        elif tag == qn("w:drawing") and img:
+            out.append(img)
+        elif tag == qn("w:p") and node is not el and out:
+            out.append("\n")
+    return "".join(out)
+
+
+def is_empty(el):
+    """段落没有文字、公式、图片。"""
+    if el.tag != qn("w:p"):
+        return False
+    if el.find(".//" + qn("w:object")) is not None or el.find(".//" + qn("w:drawing")) is not None \
+            or el.find(".//" + qn("w:pict")) is not None:
+        return False
+    return not el_text(el, eq="", img="").strip()
+
+
+# ---------------------------------------------------------------- 新建 / 清理文档
+
+def new_doc_from(template_path, strip_headers=True):
+    """以某个 docx 为模板新建文档：保留页面设置与样式，清空正文并删掉不再引用的部件。"""
+    doc = Document(template_path)
+    body = body_of(doc)
+    for el in list(body.iterchildren()):
+        if el.tag != qn("w:sectPr"):
+            body.remove(el)
+    if strip_headers:
+        sect = body.find(qn("w:sectPr"))
+        if sect is not None:
+            for ref in sect.findall(qn("w:headerReference")) + sect.findall(qn("w:footerReference")):
+                sect.remove(ref)
+    prune_rels(doc)
+    return doc
+
+
+def prune_rels(doc):
+    """删掉正文里没有引用的内容类关系（图片、OLE 等），避免片段文件携带整卷的媒体。"""
+    part = doc.part
+    xml = part.element.xml
+    for rId, rel in list(part.rels.items()):
+        if rel.reltype.endswith(CONTENT_RELTYPE_SUFFIXES) and f'"{rId}"' not in xml:
+            part.rels.pop(rId)
+
+
+def fix_drawing_ids(doc):
+    """合并后重新给 wp:docPr / pic:cNvPr 编号，避免重复 id 导致 Word 报错。"""
+    n = 1
+    for node in body_of(doc).iter():
+        if node.tag in (qn("wp:docPr"), qn("pic:cNvPr")):
+            node.set("id", str(n))
+            n += 1
+
+
+# ---------------------------------------------------------------- 跨文档复制
+
+class Copier:
+    """把 src 文档的元素复制进 dst 文档，同一个源部件只克隆一次。"""
+
+    def __init__(self, src_doc, dst_doc):
+        self.src, self.dst = src_doc, dst_doc
+        self.part_map = {}
+        self.num_map = {}
+
+    def copy(self, elements):
+        return [append_body(self.dst, self.clone(el)) for el in elements]
+
+    def clone(self, el):
+        new = copy.deepcopy(el)
+        if self.src is self.dst:
+            return new
+        for node in new.iter():
+            for key in list(node.attrib):
+                if key.startswith("{%s}" % NS_R):
+                    node.set(key, self._map_rel(node.get(key)))
+            if node.tag == qn("w:numId"):
+                node.set(qn("w:val"), self._map_num(node.get(qn("w:val"))))
+        return new
+
+    def _map_rel(self, rId):
+        src_part, dst_part = self.src.part, self.dst.part
+        rel = src_part.rels.get(rId)
+        if rel is None:
+            return rId
+        if rel.is_external:
+            return dst_part.relate_to(rel.target_ref, rel.reltype, is_external=True)
+        target = rel.target_part
+        key = str(target.partname)
+        if key not in self.part_map:
+            tmpl = _partname_template(key)
+            name = self.dst.part.package.next_partname(tmpl)
+            clone = Part(PackURI(name), target.content_type, target.blob, self.dst.part.package)
+            self.part_map[key] = clone
+        return dst_part.relate_to(self.part_map[key], rel.reltype)
+
+    def _map_num(self, num_id):
+        """把源文档的列表编号定义复制到目标文档。"""
+        if num_id in ("0", None):
+            return num_id
+        if num_id in self.num_map:
+            return self.num_map[num_id]
+        try:
+            src_np = self.src.part.numbering_part.element
+            dst_np = self.dst.part.numbering_part.element
+        except Exception:
+            return num_id
+        src_num = next((n for n in src_np.findall(qn("w:num")) if n.get(qn("w:numId")) == num_id), None)
+        if src_num is None:
+            return num_id
+        abs_id = src_num.find(qn("w:abstractNumId")).get(qn("w:val"))
+        src_abs = next((a for a in src_np.findall(qn("w:abstractNum"))
+                        if a.get(qn("w:abstractNumId")) == abs_id), None)
+        new_abs_id = str(max([int(a.get(qn("w:abstractNumId"))) for a in dst_np.findall(qn("w:abstractNum"))] + [0]) + 1)
+        new_num_id = str(max([int(n.get(qn("w:numId"))) for n in dst_np.findall(qn("w:num"))] + [0]) + 1)
+        if src_abs is not None:
+            a = copy.deepcopy(src_abs)
+            a.set(qn("w:abstractNumId"), new_abs_id)
+            first_num = dst_np.find(qn("w:num"))
+            if first_num is not None:
+                first_num.addprevious(a)
+            else:
+                dst_np.append(a)
+        n = copy.deepcopy(src_num)
+        n.set(qn("w:numId"), new_num_id)
+        n.find(qn("w:abstractNumId")).set(qn("w:val"), new_abs_id)
+        dst_np.append(n)
+        self.num_map[num_id] = new_num_id
+        return new_num_id
+
+
+def _partname_template(partname):
+    """/word/media/image45.wmf -> /word/media/image%d.wmf"""
+    m = re.match(r"^(.*?)(\d*)(\.[^./]+)$", partname)
+    if not m:
+        return partname + "%d"
+    return f"{m.group(1)}%d{m.group(3)}"
+
+
+def extract_fragment(src_path, src_doc, elements, out_path):
+    """把 elements（来自 src_doc）存成一个独立的 docx 片段。"""
+    frag = new_doc_from(src_path)
+    Copier(src_doc, frag).copy(elements)
+    fix_drawing_ids(frag)
+    frag.save(out_path)
+
+
+# ---------------------------------------------------------------- 题号处理
+
+NUM_RE = re.compile(r"^(\s*)(\d{1,3})(\s*[.．、])")
+
+
+def _t_nodes(p):
+    return [t for t in p.iter(qn("w:t"))]
+
+
+def renumber(p, new_no):
+    """把段落开头的题号改为 new_no（题号可能跨多个 run）。成功返回 True。"""
+    nodes = _t_nodes(p)
+    text = "".join(t.text or "" for t in nodes)
+    m = NUM_RE.match(text)
+    if not m:
+        return False
+    s, e = m.span(2)
+    pos = 0
+    placed = False
+    for t in nodes:
+        txt = t.text or ""
+        a, b = pos, pos + len(txt)
+        pos = b
+        if b <= s or a >= e:
+            continue
+        lo, hi = max(s, a) - a, min(e, b) - a
+        repl = "" if placed else str(new_no)
+        placed = True
+        t.text = txt[:lo] + repl + txt[hi:]
+        t.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+    return True
+
+
+# ---------------------------------------------------------------- 构造段落
+
+def make_run(text, bold=False, size=None, font_east="宋体", font_ascii="Times New Roman", color=None):
+    from docx.oxml import OxmlElement
+    r = OxmlElement("w:r")
+    rpr = OxmlElement("w:rPr")
+    fonts = OxmlElement("w:rFonts")
+    fonts.set(qn("w:ascii"), font_ascii)
+    fonts.set(qn("w:hAnsi"), font_ascii)
+    fonts.set(qn("w:eastAsia"), font_east)
+    fonts.set(qn("w:cs"), font_ascii)
+    rpr.append(fonts)
+    if bold:
+        rpr.append(OxmlElement("w:b"))
+    if color:
+        c = OxmlElement("w:color")
+        c.set(qn("w:val"), color)
+        rpr.append(c)
+    if size:
+        for tag in ("w:sz", "w:szCs"):
+            s = OxmlElement(tag)
+            s.set(qn("w:val"), str(int(size * 2)))
+            rpr.append(s)
+    r.append(rpr)
+    t = OxmlElement("w:t")
+    t.text = text
+    t.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+    r.append(t)
+    return r
+
+
+def make_para(runs=(), align=None, line=360, before=0, after=0, page_break_before=False):
+    """runs 可以是字符串或 w:r 元素。line 为行距（240=单倍）。"""
+    from docx.oxml import OxmlElement
+    p = OxmlElement("w:p")
+    ppr = OxmlElement("w:pPr")
+    if page_break_before:
+        ppr.append(OxmlElement("w:pageBreakBefore"))
+    sp = OxmlElement("w:spacing")
+    sp.set(qn("w:before"), str(before))
+    sp.set(qn("w:after"), str(after))
+    sp.set(qn("w:line"), str(line))
+    sp.set(qn("w:lineRule"), "auto")
+    ppr.append(sp)
+    if align:
+        jc = OxmlElement("w:jc")
+        jc.set(qn("w:val"), align)
+        ppr.append(jc)
+    p.append(ppr)
+    for r in runs:
+        p.append(make_run(r) if isinstance(r, str) else r)
+    return p
+
+
+def set_page_break_before(p):
+    from docx.oxml import OxmlElement
+    if p.tag != qn("w:p"):
+        return False
+    ppr = p.find(qn("w:pPr"))
+    if ppr is None:
+        ppr = OxmlElement("w:pPr")
+        p.insert(0, ppr)
+    if ppr.find(qn("w:pageBreakBefore")) is None:
+        # schema 顺序：pStyle, keepNext, keepLines 之后才是 pageBreakBefore
+        idx = 0
+        for i, child in enumerate(ppr):
+            if child.tag in (qn("w:pStyle"), qn("w:keepNext"), qn("w:keepLines")):
+                idx = i + 1
+        ppr.insert(idx, OxmlElement("w:pageBreakBefore"))
+    return True
