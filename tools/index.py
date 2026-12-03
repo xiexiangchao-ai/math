@@ -29,6 +29,15 @@ class IndexLocked(Exception):
     pass
 
 
+def _after_write():
+    """索引表写入后自动刷新审核清单 题库/review/packet.json，失败不影响主流程。"""
+    try:
+        from review_packet import export_packet
+        export_packet(quiet=True)
+    except Exception as e:
+        print(f"   ! 审核清单没能自动更新（可手动运行 review_packet.py）：{e}")
+
+
 def check_writable(path=INDEX_PATH):
     """文件被 Excel / WPS 打开时会被锁住，提前报错而不是写到一半失败。"""
     lock = os.path.join(os.path.dirname(path), "~$" + os.path.basename(path))
@@ -113,6 +122,7 @@ def append_rows(sheet_rows, path=INDEX_PATH):
         ws.auto_filter.ref = ws.dimensions
     os.makedirs(os.path.dirname(path), exist_ok=True)
     wb.save(path)
+    _after_write()
 
 
 def _ensure_column(ws, name):
@@ -190,6 +200,7 @@ def update_questions(changes, min_stars, exists=lambda rel: True, path=INDEX_PAT
     for name in (BANK_SHEET, REJECT_SHEET):
         wb[name].auto_filter.ref = wb[name].dimensions
     wb.save(path)
+    _after_write()
     return report, sorted(set(changes) - found)
 
 
@@ -209,6 +220,7 @@ def remove_paper(paper_id, path=INDEX_PATH):
                     removed.append(v)
                 ws.delete_rows(r)
     wb.save(path)
+    _after_write()
     return removed
 
 
