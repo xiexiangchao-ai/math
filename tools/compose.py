@@ -28,6 +28,7 @@ from collections import Counter
 
 from docx import Document
 from docx.oxml.ns import qn
+from docx.shared import Pt
 
 from bankselect import load_bank, paper_order, parse_rule, rule_from_dict, select, stars_of
 from common import CONFIG, OUTPUT_DIR, bank_abs, utf8_stdout
@@ -82,12 +83,12 @@ def assign_points(rows, total, fixed):
     return pts
 
 
-def add_question(doc, src, row, no, spec_space, scale, suffix="", last=False, whole=False):
+def add_question(doc, src, row, no, spec_space, scale, suffix="", whole=False):
     """复制一道题并排版：
     - 去掉原卷题内的空段、压缩表格（表格整张不跨页）；
     - 选择填空整题不拆页；解答题题干可以跨页，但首段、图表前那段、导语和短标题、插图不单独留在页底；
-    - 题后留答题空白，题目末段与前两行空白同页，其余空白可以接到下一页（避免页底空出一大块）；
-    - 最后一题的空白除前两行外改成段后间距：到页底自动截掉，不会单独多出一页空白（答案本来就另起一页）。"""
+    - 题后留答题空白，题目末段与前两行空白同页，其余空白可以接到下一页（避免页底空出一大块）。
+      最后一题（多为压轴题）也留足空白，由 --pages 的空白缩放统一控制页数。"""
     new = tidy_question(Copier(src, doc).copy(body_children(src)), CONFIG.get("max_image_height_cm"))
     if not any(renumber(el, no, suffix) for el in new[:2]):
         print(f"   ! {row['题目编号']} 没找到题号，未重新编号")
@@ -98,11 +99,30 @@ def add_question(doc, src, row, no, spec_space, scale, suffix="", last=False, wh
     n = space_lines(row, spec_space, scale)
     if n:
         set_keep_next(new[-1])
-        paras = min(n, 2) if last else n
-        for k in range(paras):
-            # 1.5 倍行距的空行约 400 缇高
-            after = (n - paras) * 400 if last and k == paras - 1 else 0
-            append_body(doc, make_para([], line=360, after=after, keep_next=k < min(n, 2) - 1))
+        for k in range(n):  # 1.5 倍行距的空行约 400 缇高
+            append_body(doc, make_para([], line=360, keep_next=k < min(n, 2) - 1))
+
+
+def add_page_numbers(doc):
+    """页脚居中写“第 X 页”（PAGE 域，Word/WPS 打开时自动更新）。"""
+    from docx.oxml import OxmlElement
+    footer = doc.sections[0].footer
+    footer.is_linked_to_previous = False
+    p = footer.paragraphs[0] if footer.paragraphs else footer.add_paragraph()
+    p.alignment = 1
+    for el in list(p._p):
+        if el.tag != qn("w:pPr"):
+            p._p.remove(el)
+    p.add_run("第 ").font.size = Pt(9)
+    fld = OxmlElement("w:fldSimple")
+    fld.set(qn("w:instr"), "PAGE")
+    r = OxmlElement("w:r")
+    t = OxmlElement("w:t")
+    t.text = "1"
+    r.append(t)
+    fld.append(r)
+    p._p.append(fld)
+    p.add_run(" 页").font.size = Pt(9)
 
 
 def source_label(row):
@@ -197,7 +217,7 @@ def build(rows, title, subtitle, answers, spec_space, scores, out_path, convert_
             no += 1
             p = points.get(str(row["题目编号"])) if points and not uniform else None
             add_question(doc, Document(frags[str(row["题目编号"])]), row, no, spec_space, space_scale,
-                         suffix=f"（{p}分）" if p else "", last=no == len(rows),
+                         suffix=f"（{p}分）" if p else "",
                          whole=str(row["题目编号"]) in keep)
             numbered.append((no, row))
 
@@ -230,6 +250,8 @@ def build(rows, title, subtitle, answers, spec_space, scores, out_path, convert_
         prune_rels(doc)
         quiet or print(f"公式转换：{ok} 个转为可编辑公式" + (f"，{len(failed)} 个保留为 MathType：{failed}" if failed else ""))
     fix_drawing_ids(doc)
+    if CONFIG.get("page_numbers", True):
+        add_page_numbers(doc)
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     doc.save(out_path)
     return numbered, lacking
