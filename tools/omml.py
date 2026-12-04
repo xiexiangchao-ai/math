@@ -90,10 +90,8 @@ class Parser:
                 continue
             elif t.startswith("\\") and len(t) > 1:
                 self._command(t[1:], out)
-            elif t == "'":
-                out.append(("t", "′", True))
-            elif t == "''":
-                out.append(("t", "″", True))
+            elif t in ("'", "''"):
+                self._prime(out, "′" if t == "'" else "″")
             else:
                 out.append(("t", "−" if t == "-" else t, False))
         return out
@@ -193,7 +191,10 @@ class Parser:
         elif name in TEXTS:
             seq = self.group()
             out.append(("t", "".join(n[1] for n in seq if isinstance(n, tuple)), True))
-        elif name in ("overline", "bar", "underline", "mathbf", "boldsymbol", "mathit"):
+        elif name in ("overline", "bar", "underline"):
+            pos = "bot" if name == "underline" else "top"
+            out.append(_m("bar", _m("barPr", _m("pos", val=pos)), _m("e", *build(self.group()))))
+        elif name in ("mathbf", "boldsymbol", "mathit"):
             out.extend(self.group())
         elif name in SYMBOLS:
             if SYMBOLS[name]:
@@ -201,19 +202,32 @@ class Parser:
         else:
             out.append(("t", name, False))
 
+    @staticmethod
+    def _pop_base(out):
+        """取出上下标的底：前一个文字节点的最后一个字符，或前一个公式元素。"""
+        if not out:
+            return []
+        last = out.pop()
+        if isinstance(last, tuple) and len(last[1]) > 1:
+            out.append(("t", last[1][:-1], last[2]))
+            last = ("t", last[1][-1], last[2])
+        return [last]
+
+    def _prime(self, out, sym):
+        """撇号写成上标（同 Word 输入 A' 的效果）；直接跟在字母后面时 WPS 会把它画到后一个字上。"""
+        base = self._pop_base(out)
+        out.append(_m("sSup", _m("e", *build(base)), _m("sup", *build([("t", sym, True)]))))
+
     def _script(self, out, kind):
         arg = self.group()
-        # ^\circ、^{\prime} 直接写成符号
+        # ^\circ 直接写成符号；^{\prime} 同 A'
         if kind == "^" and len(arg) == 1 and isinstance(arg[0], tuple) and arg[0][1] in ("°", "′", "″"):
-            out.append(arg[0])
+            if arg[0][1] == "°":
+                out.append(arg[0])
+            else:
+                self._prime(out, arg[0][1])
             return
-        base = []
-        if out:
-            last = out.pop()
-            if isinstance(last, tuple) and len(last[1]) > 1:
-                out.append(("t", last[1][:-1], last[2]))
-                last = ("t", last[1][-1], last[2])
-            base = [last]
+        base = self._pop_base(out)
         if kind == "_" and self.peek() == "^":
             self.next()
             sup = self.group()

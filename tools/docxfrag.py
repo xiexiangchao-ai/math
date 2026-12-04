@@ -387,6 +387,32 @@ def keep_together(elements):
         set_keep_next(el)
 
 
+def _is_figure(el):
+    """插图段落：有图片（不算公式对象），文字最多是“图1 图2”这类图注。"""
+    if el.tag != qn("w:p"):
+        return False
+    if el.find(".//" + qn("w:drawing")) is None and el.find(".//" + qn("w:pict")) is None:
+        return False
+    return len(el_text(el, eq="x", img="").strip()) <= 12
+
+
+def _is_short(el):
+    """一行以内的导语或图注，如“表2”“信息二：”“如图，已知∠AOB.”。"""
+    return el.tag == qn("w:p") and len(el_text(el, eq="x", img="").strip()) <= 20
+
+
+def keep_leadins(elements):
+    """解答题不整题绑定（题干可以跨页），只避免孤零零的一两行留在页底：
+    题目首段、紧挨图表的那一段（如“表2”“如图，已知∠AOB.”）、冒号结尾的导语与下段同页；插图与紧跟的图注同页。
+    只绑相邻两段，不把一串短段落连成一整块（否则长题会整题挪到下一页，留下大片空白）。"""
+    for i, el in enumerate(elements[:-1]):
+        nxt = elements[i + 1]
+        if i == 0 or nxt.tag == qn("w:tbl") or _is_figure(nxt) \
+                or (not _is_figure(el) and el_text(el, eq="x", img="").rstrip().endswith(("：", ":"))) \
+                or (_is_figure(el) and _is_short(nxt) and len(el_text(nxt, eq="x", img="").strip()) <= 6):
+            set_keep_next(el)
+
+
 def tidy_table(tbl):
     """压缩表格：去掉固定行高、单元格段落单倍行距无段前段后；行不拆开，整张表不跨页。"""
     rows = list(tbl.iter(qn("w:tr")))

@@ -323,10 +323,14 @@ class Emitter:
                 text = self.char_text(code)
                 plain = face not in ITALIC_FACES
                 acc = [EMBELL_ACC[e] for e in embells if e in EMBELL_ACC]
-                text += "".join(EMBELL_TEXT.get(e, "") for e in embells)
-                if acc:
+                primes = "".join(EMBELL_TEXT.get(e, "") for e in embells)
+                if acc or primes:
                     flush()
-                    out.append(_m("acc", _m("accPr", _m("chr", val=acc[0])), _m("e", self.run(text, plain))))
+                    base = self.run(text, plain)
+                    if acc:
+                        base = _m("acc", _m("accPr", _m("chr", val=acc[0])), _m("e", base))
+                    # 撇号按上标输出（同 Word 输入 A' 的效果）；直接跟在字母后面时 WPS 会把它画到后一个字上
+                    out.append(_m("sSup", _m("e", base), _m("sup", self.run(primes, True))) if primes else base)
                     continue
                 if buf and plain != buf_plain:
                     flush()
@@ -543,4 +547,25 @@ def convert_document(doc, default_size=21):
             obj.addprevious(omath)
             obj.getparent().remove(obj)
         ok += 1
+    keep_inline_alignment(doc.element.body)
     return ok, failed
+
+
+_JC = {"center": "center", "right": "right", "end": "right"}
+
+
+def keep_inline_alignment(body):
+    """段落里只有一个公式时，Word/WPS 会把它当显示公式居中；原卷的 MathType 对象是按段落对齐排的。
+    把这种公式包进 m:oMathPara，对齐方式取段落自己的（默认左对齐）。"""
+    for p in body.iter(qn("w:p")):
+        kids = [c for c in p if c.tag not in (qn("w:pPr"), qn("w:bookmarkStart"), qn("w:bookmarkEnd"))
+                and not (c.tag == qn("w:r") and not "".join(c.itertext()).strip()
+                         and c.find(qn("w:drawing")) is None and c.find(qn("w:object")) is None)]
+        if len(kids) != 1 or kids[0].tag != f"{{{M}}}oMath":
+            continue
+        jc = p.find(f"{qn('w:pPr')}/{qn('w:jc')}")
+        val = _JC.get(jc.get(qn("w:val")) if jc is not None else "", "left")
+        om = kids[0]
+        para = _m("oMathPara", _m("oMathParaPr", _m("jc", val=val)))
+        om.addprevious(para)
+        para.append(om)

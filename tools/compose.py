@@ -29,7 +29,7 @@ from docx.oxml.ns import qn
 
 from bankselect import load_bank, paper_order, parse_rule, rule_from_dict, select, stars_of
 from common import CONFIG, OUTPUT_DIR, bank_abs, utf8_stdout
-from docxfrag import (Copier, append_body, body_children, fix_drawing_ids, keep_together, make_para, make_run,
+from docxfrag import (Copier, append_body, body_children, fix_drawing_ids, keep_leadins, keep_together, make_para, make_run,
                       new_doc_from, prune_rels, renumber, set_keep_next, tidy_question)
 from omml import rich_content
 
@@ -83,7 +83,7 @@ def assign_points(rows, total, fixed):
 def add_question(doc, src, row, no, spec_space, scale, suffix="", last=False):
     """复制一道题并排版：
     - 去掉原卷题内的空段、压缩表格（表格整张不跨页）；
-    - 选择填空整题不拆页；解答题题干可以跨页；
+    - 选择填空整题不拆页；解答题题干可以跨页，但首段、图表前那段、短导语、插图不单独留在页底；
     - 题后留答题空白，题目末段与前两行空白同页，其余空白可以接到下一页（避免页底空出一大块）；
     - 最后一题的空白除前两行外改成段后间距：到页底自动截掉，不会单独多出一页空白（答案本来就另起一页）。"""
     new = tidy_question(Copier(src, doc).copy(body_children(src)), CONFIG.get("max_image_height_cm"))
@@ -91,6 +91,8 @@ def add_question(doc, src, row, no, spec_space, scale, suffix="", last=False):
         print(f"   ! {row['题目编号']} 没找到题号，未重新编号")
     if row.get("题型") in ("选择", "填空"):
         keep_together(new)
+    else:
+        keep_leadins(new)
     n = space_lines(row, spec_space, scale)
     if n:
         set_keep_next(new[-1])
