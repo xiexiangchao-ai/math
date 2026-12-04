@@ -396,20 +396,21 @@ def _is_figure(el):
     return len(el_text(el, eq="x", img="").strip()) <= 12
 
 
-def _is_short(el):
-    """一行以内的导语或图注，如“表2”“信息二：”“如图，已知∠AOB.”。"""
-    return el.tag == qn("w:p") and len(el_text(el, eq="x", img="").strip()) <= 20
+def _is_heading(el):
+    """不成句的短标题，如“表2”“（2）费用项目2：游船票，总人数 41人”：一行以内且不以句末标点结尾。"""
+    text = el_text(el, eq="x", img="").strip()
+    return el.tag == qn("w:p") and 0 < len(text) <= 25 and not text.endswith(tuple("．。.？?；;！!"))
 
 
 def keep_leadins(elements):
     """解答题不整题绑定（题干可以跨页），只避免孤零零的一两行留在页底：
-    题目首段、紧挨图表的那一段（如“表2”“如图，已知∠AOB.”）、冒号结尾的导语与下段同页；插图与紧跟的图注同页。
+    题目首段、紧挨图表的那一段（如“如图，已知∠AOB.”）、冒号结尾的导语、不成句的短标题与下段同页；
+    插图与下段（图注或第一个小问）同页。
     只绑相邻两段，不把一串短段落连成一整块（否则长题会整题挪到下一页，留下大片空白）。"""
     for i, el in enumerate(elements[:-1]):
         nxt = elements[i + 1]
-        if i == 0 or nxt.tag == qn("w:tbl") or _is_figure(nxt) \
-                or (not _is_figure(el) and el_text(el, eq="x", img="").rstrip().endswith(("：", ":"))) \
-                or (_is_figure(el) and _is_short(nxt) and len(el_text(nxt, eq="x", img="").strip()) <= 6):
+        if i == 0 or nxt.tag == qn("w:tbl") or _is_figure(nxt) or _is_figure(el) or _is_heading(el) \
+                or el_text(el, eq="x", img="").rstrip().endswith(("：", ":")):
             set_keep_next(el)
 
 

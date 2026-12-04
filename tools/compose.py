@@ -11,8 +11,9 @@ spec.json（字段均可选）：
    "qids": [...额外指定的题...], "exclude": [...], "match": "any",
    "answers": "answers.json", "output": "xxx.docx", "space": {"<qid>": 行数}, "scores": {"选择": 3},
    "pages": 4, "max_pages": 6, "min_space_scale": 0.6,
-   "total": 100, "points": {"<qid>": 分值}}
+   "total": 100, "points": {"<qid>": 分值}, "keep": ["<qid>", ...]}
   total：按总分自动赋分（选择填空每题分值取 scores，缺省用 config.json 的 default_scores），points 可逐题指定。
+  keep：整题不拆页的题（解答题默认允许跨页，像“画图后接着测量”这样的短题可以列在这里）。
 
 --dry-run 只列出选中的题并生成答案模板 <输出名>.answers.template.json，不出卷。
 answers.json：{"<qid>": {"answer": "$x=3$", "hint": "一句话提示"}}，公式写在 $...$ 里。
@@ -80,16 +81,16 @@ def assign_points(rows, total, fixed):
     return pts
 
 
-def add_question(doc, src, row, no, spec_space, scale, suffix="", last=False):
+def add_question(doc, src, row, no, spec_space, scale, suffix="", last=False, whole=False):
     """复制一道题并排版：
     - 去掉原卷题内的空段、压缩表格（表格整张不跨页）；
-    - 选择填空整题不拆页；解答题题干可以跨页，但首段、图表前那段、短导语、插图不单独留在页底；
+    - 选择填空整题不拆页；解答题题干可以跨页，但首段、图表前那段、导语和短标题、插图不单独留在页底；
     - 题后留答题空白，题目末段与前两行空白同页，其余空白可以接到下一页（避免页底空出一大块）；
     - 最后一题的空白除前两行外改成段后间距：到页底自动截掉，不会单独多出一页空白（答案本来就另起一页）。"""
     new = tidy_question(Copier(src, doc).copy(body_children(src)), CONFIG.get("max_image_height_cm"))
     if not any(renumber(el, no, suffix) for el in new[:2]):
         print(f"   ! {row['题目编号']} 没找到题号，未重新编号")
-    if row.get("题型") in ("选择", "填空"):
+    if whole or row.get("题型") in ("选择", "填空"):  # whole：spec 的 keep 里列出的题整题不拆页
         keep_together(new)
     else:
         keep_leadins(new)
@@ -155,8 +156,9 @@ def group_sections(rows):
 
 
 def build(rows, title, subtitle, answers, spec_space, scores, out_path, convert_math=True, space_scale=1.0,
-          quiet=False, points=None):
-    """points：{题目编号: 分值}。同一大题分值都相同时写在大题标题里，否则在每题题号后标“（n分）”。"""
+          quiet=False, points=None, keep=()):
+    """points：{题目编号: 分值}。同一大题分值都相同时写在大题标题里，否则在每题题号后标“（n分）”。
+    keep：整题不拆页的题目编号（如画图后接着测量的短题）。"""
     frags = {str(r["题目编号"]): bank_abs(r["片段文件"]) for r in rows}
     missing = [q for q, p in frags.items() if not os.path.exists(p)]
     if missing:
@@ -194,7 +196,8 @@ def build(rows, title, subtitle, answers, spec_space, scores, out_path, convert_
             no += 1
             p = points.get(str(row["题目编号"])) if points and not uniform else None
             add_question(doc, Document(frags[str(row["题目编号"])]), row, no, spec_space, space_scale,
-                         suffix=f"（{p}分）" if p else "", last=no == len(rows))
+                         suffix=f"（{p}分）" if p else "", last=no == len(rows),
+                         whole=str(row["题目编号"]) in keep)
             numbered.append((no, row))
 
     # 文末答案
@@ -367,7 +370,7 @@ def main():
         return build(rows, title, args.subtitle or spec.get("subtitle", ""), answers,
                      spec.get("space", {}), spec.get("scores", {}), out,
                      convert_math=not args.keep_mathtype and CONFIG.get("convert_mathtype", True),
-                     space_scale=scale, quiet=quiet, points=points)
+                     space_scale=scale, quiet=quiet, points=points, keep=set(spec.get("keep", [])))
 
     pages = args.pages or spec.get("pages")
     if pages:
