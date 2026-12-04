@@ -12,6 +12,7 @@ from docx.opc.part import Part
 from docx.oxml.ns import qn
 
 NS_R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
 NS_W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
 # 这些关系类型的部件属于正文内容，清空正文后如果不再被引用就删掉
@@ -59,11 +60,11 @@ def el_text(el, eq="[公式]", img="[图]"):
 
 
 def is_empty(el):
-    """段落没有文字、公式、图片。"""
+    """段落没有文字、公式（MathType 或 Word 原生公式）、图片。"""
     if el.tag != qn("w:p"):
         return False
     if el.find(".//" + qn("w:object")) is not None or el.find(".//" + qn("w:drawing")) is not None \
-            or el.find(".//" + qn("w:pict")) is not None:
+            or el.find(".//" + qn("w:pict")) is not None or el.find(".//" + _M + "oMath") is not None:
         return False
     return not el_text(el, eq="", img="").strip()
 
@@ -127,7 +128,21 @@ class Copier:
                     node.set(key, self._map_rel(node.get(key)))
             if node.tag == qn("w:numId"):
                 node.set(qn("w:val"), self._map_num(node.get(qn("w:val"))))
+            elif node.tag == qn("w:tblStyle"):
+                self._ensure_style(node.get(qn("w:val")))
         return new
+
+    def _ensure_style(self, style_id):
+        """表格样式（如“网格型”提供的边框）在目标文档里没有时，连同 basedOn 链一起从源文档复制过去。"""
+        dst = self.dst.styles.element
+        while style_id and not any(s.get(qn("w:styleId")) == style_id for s in dst.findall(qn("w:style"))):
+            src = next((s for s in self.src.styles.element.findall(qn("w:style"))
+                        if s.get(qn("w:styleId")) == style_id), None)
+            if src is None:
+                return
+            dst.append(copy.deepcopy(src))
+            based = src.find(qn("w:basedOn"))
+            style_id = based.get(qn("w:val")) if based is not None else None
 
     def _map_rel(self, rId):
         src_part, dst_part = self.src.part, self.dst.part
@@ -234,6 +249,12 @@ def renumber(p, new_no, suffix=""):
         if new != txt:
             t.text = new
             t.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+        if a < end:
+            # 题号部分的文字有时带“位置下移”（原卷为对齐公式而设），加上分值后会把后半截挤到下一行
+            rpr = t.getparent().find(qn("w:rPr"))
+            if rpr is not None:
+                for shift_el in rpr.findall(qn("w:position")):
+                    rpr.remove(shift_el)
     return True
 
 
