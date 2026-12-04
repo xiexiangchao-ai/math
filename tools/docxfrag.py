@@ -415,6 +415,9 @@ def keep_leadins(elements):
             # 两行以内的题目首段段中也不分页，否则仍会一行留在页底、一行到下页（后面紧跟表格的除外：WPS 会把它连同整张表挪到下一页）
             if i == 0 and nxt.tag != qn("w:tbl") and el.tag == qn("w:p") and len(el_text(el, eq="xx", img="").strip()) <= 90:
                 _ordered_child(_ppr(el), "keepLines", _PPR_ORDER).attrib.pop(qn("w:val"), None)
+    # 题目最后一段是一行以内的短段（如“【说明：……】”）时与前一段同页，不单独甩到下一页顶部
+    if len(elements) >= 2 and elements[-1].tag == qn("w:p") and len(el_text(elements[-1], eq="xx", img="").strip()) <= 60:
+        set_keep_next(elements[-2])
 
 
 def tidy_table(tbl):
