@@ -105,6 +105,88 @@ def fix_drawing_ids(doc):
             n += 1
 
 
+# ---------------------------------------------------------------- 自动编号转文字
+
+def _num_label(fmt, n):
+    if fmt in ("upperLetter", "lowerLetter"):
+        t = ""
+        while n > 0:
+            n, r = divmod(n - 1, 26)
+            t = chr(65 + r) + t
+        return t if fmt == "upperLetter" else t.lower()
+    if fmt in ("upperRoman", "lowerRoman"):
+        vals = [(1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"), (50, "L"), (40, "XL"),
+                (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")]
+        t = ""
+        for v, sym in vals:
+            while n >= v:
+                t, n = t + sym, n - v
+        return t if fmt == "upperRoman" else t.lower()
+    if fmt in ("chineseCounting", "chineseCountingThousand", "ideographTraditional") and 0 < n <= 10:
+        return "一二三四五六七八九十"[n - 1]
+    if fmt == "decimalEnclosedCircle" and 0 < n <= 20:
+        return chr(0x2460 + n - 1)
+    if fmt in ("decimal", "decimalZero"):
+        return str(n)
+    return None
+
+
+def numbering_to_text(doc):
+    """把正文里的自动编号（如选项“A.”、小问“（1）”）换成普通文字，去掉编号属性。
+    出卷时题目片段拼进新文档，自动编号的定义常常丢失或接着别的列表往下数，显示不出来或数错；
+    转成文字后在哪里都一样。认不出的编号格式保持原样。返回转换的段落数。"""
+    try:
+        np = doc.part.numbering_part.element
+    except Exception:
+        return 0
+    nums = {n.get(qn("w:numId")): n for n in np.findall(qn("w:num"))}
+    abstracts = {a.get(qn("w:abstractNumId")): a for a in np.findall(qn("w:abstractNum"))}
+    counters, done = {}, 0
+    for p in body_of(doc).iter(qn("w:p")):
+        ppr = p.find(qn("w:pPr"))
+        numpr = ppr.find(qn("w:numPr")) if ppr is not None else None
+        nid = numpr.find(qn("w:numId")) if numpr is not None else None
+        if nid is None or nid.get(qn("w:val")) in ("0", None) or nid.get(qn("w:val")) not in nums:
+            continue
+        num = nums[nid.get(qn("w:val"))]
+        il = numpr.find(qn("w:ilvl"))
+        ilvl = il.get(qn("w:val")) if il is not None else "0"
+        aid = num.find(qn("w:abstractNumId"))
+        ab = abstracts.get(aid.get(qn("w:val")) if aid is not None else None)
+        lvl = next((l for l in ab.findall(qn("w:lvl")) if l.get(qn("w:ilvl")) == ilvl), None) if ab is not None else None
+        if lvl is None:
+            continue
+        fmt = lvl.find(qn("w:numFmt"))
+        text = lvl.find(qn("w:lvlText"))
+        start = lvl.find(qn("w:start"))
+        key = (nid.get(qn("w:val")), ilvl)
+        counters[key] = counters.get(key, int(start.get(qn("w:val")) if start is not None else 1) - 1) + 1
+        label = _num_label(fmt.get(qn("w:val")) if fmt is not None else "decimal", counters[key])
+        if label is None or text is None:
+            continue
+        label = text.get(qn("w:val")).replace("%" + str(int(ilvl) + 1), label)
+        suff = lvl.find(qn("w:suff"))
+        label += "" if suff is not None and suff.get(qn("w:val")) == "nothing" else " "
+        first = p.find(qn("w:r"))
+        r = copy.deepcopy(first) if first is not None else p.makeelement(qn("w:r"), {})
+        for child in list(r):
+            if child.tag != qn("w:rPr"):
+                r.remove(child)
+        t = r.makeelement(qn("w:t"), {"{http://www.w3.org/XML/1998/namespace}space": "preserve"})
+        t.text = label
+        r.append(t)
+        if first is not None:
+            first.addprevious(r)
+        else:
+            p.append(r)
+        ppr.remove(numpr)
+        for ind in ppr.findall(qn("w:ind")):  # 编号的悬挂缩进不再需要
+            for k in ("hanging", "hangingChars"):
+                ind.attrib.pop(qn("w:" + k), None)
+        done += 1
+    return done
+
+
 # ---------------------------------------------------------------- 跨文档复制
 
 class Copier:
@@ -289,8 +371,9 @@ def make_run(text, bold=False, size=None, font_east="宋体", font_ascii="Times 
     return r
 
 
-def make_para(runs=(), align=None, line=360, before=0, after=0, page_break_before=False, keep_next=False):
-    """runs 可以是字符串或 w:r 元素。line 为行距（240=单倍）。keep_next：与下一段同页（用于标题）。"""
+def make_para(runs=(), align=None, line=360, before=0, after=0, page_break_before=False, keep_next=False, exact=False):
+    """runs 可以是字符串或 w:r 元素。line 为行距（240=单倍）；exact 为真时 line 是固定行高（缇）。
+    keep_next：与下一段同页（用于标题）。"""
     from docx.oxml import OxmlElement
     p = OxmlElement("w:p")
     ppr = OxmlElement("w:pPr")
@@ -302,7 +385,7 @@ def make_para(runs=(), align=None, line=360, before=0, after=0, page_break_befor
     sp.set(qn("w:before"), str(before))
     sp.set(qn("w:after"), str(after))
     sp.set(qn("w:line"), str(line))
-    sp.set(qn("w:lineRule"), "auto")
+    sp.set(qn("w:lineRule"), "exact" if exact else "auto")
     ppr.append(sp)
     if align:
         jc = OxmlElement("w:jc")
@@ -382,9 +465,28 @@ def set_keep_next(el):
 
 
 def keep_together(elements):
-    """一组元素尽量排在同一页：除最后一个外都与下段同页。"""
+    """一组元素尽量排在同一页：除最后一个外都与下段同页，段落本身也不在段中分页。"""
     for el in elements[:-1]:
         set_keep_next(el)
+    for el in elements:
+        if el.tag == qn("w:p"):
+            _ordered_child(_ppr(el), "keepLines", _PPR_ORDER).attrib.pop(qn("w:val"), None)
+
+
+def estimate_height_cm(elements, chars_per_line=40, line_cm=0.75):
+    """粗估一道题排进试卷后有多高（厘米）：文字按每行约 40 字（公式记 2 字）、行高 0.75 cm，
+    嵌入的插图加图高，浮动图与旁边的文字取高的那个，表格每行 0.7 cm。用来决定解答题要不要整题不拆页。"""
+    h = 0.0
+    for el in elements:
+        if el.tag == qn("w:tbl"):
+            h += 0.7 * len(list(el.iter(qn("w:tr"))))
+            continue
+        n = len(el_text(el, eq="xx", img="").strip())
+        text_h = -(-n // chars_per_line) * line_cm
+        inline = sum(int(e.get("cy", 0)) for b in el.iter(_WP + "inline") for e in b.findall(_WP + "extent")) / 360000
+        anchor = sum(int(e.get("cy", 0)) for b in el.iter(_WP + "anchor") for e in b.findall(_WP + "extent")) / 360000
+        h += max(text_h, anchor) + (inline + 0.2 if inline else 0)
+    return h
 
 
 def _is_figure(el):
@@ -460,7 +562,8 @@ def limit_image_height(el, max_cm):
 
 
 def tidy_question(elements, max_image_cm=None):
-    """出卷时整理一道题：去掉题内空段（原卷留的答题空白，出卷时统一重新留），压缩表格，过大的插图缩小。
+    """出卷时整理一道题：去掉题内空段（原卷留的答题空白，出卷时统一重新留），压缩表格，过大的插图缩小，
+    表格下面的文字空开一点。
     返回保留的元素。"""
     keep = []
     for i, el in enumerate(elements):
@@ -472,4 +575,11 @@ def tidy_question(elements, max_image_cm=None):
         if max_image_cm:
             limit_image_height(el, max_image_cm)
         keep.append(el)
+    for tbl, p in zip(keep, keep[1:]):  # 表格下面紧接的文字空开 5 磅，不贴着表格底线
+        if tbl.tag == qn("w:tbl") and p.tag == qn("w:p"):
+            sp = _ordered_child(_ppr(p), "spacing", _PPR_ORDER)
+            if int(sp.get(qn("w:before")) or 0) < 100:
+                sp.set(qn("w:before"), "100")
+                sp.attrib.pop(qn("w:beforeLines"), None)
+                sp.attrib.pop(qn("w:beforeAutospacing"), None)
     return keep

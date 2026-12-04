@@ -11,9 +11,10 @@ spec.json（字段均可选）：
    "qids": [...额外指定的题...], "exclude": [...], "match": "any",
    "answers": "answers.json", "output": "xxx.docx", "space": {"<qid>": 行数}, "scores": {"选择": 3},
    "pages": 4, "max_pages": 6, "min_space_scale": 0.6,
-   "total": 100, "points": {"<qid>": 分值}, "keep": ["<qid>", ...], "keep_order": false}
+   "total": 100, "points": {"<qid>": 分值}, "keep": ["<qid>", ...], "keep_whole_cm": 14, "keep_order": false}
   total：按总分自动赋分（选择填空每题分值取 scores，缺省用 config.json 的 default_scores），points 可逐题指定。
-  keep：整题不拆页的题（解答题默认允许跨页，像“画图后接着测量”这样的短题可以列在这里）。
+  keep：整题不拆页的题（解答题估计高度不超过 keep_whole_cm 的已默认整题不拆页，更长的题想整题排在一页时列在这里）。
+  keep_whole_cm：解答题估计高度不超过这么多厘米就整题不拆页，缺省用 config.json 的 keep_whole_max_cm（8，约三分之一页）。
   keep_order：为 true 时大题内按 qids 的顺序排（默认按星级从低到高），手动调题序以减少页数时用。
 
 --dry-run 只列出选中的题并生成答案模板 <输出名>.answers.template.json，不出卷。
@@ -28,12 +29,12 @@ from collections import Counter
 
 from docx import Document
 from docx.oxml.ns import qn
-from docx.shared import Pt
 
 from bankselect import load_bank, paper_order, parse_rule, rule_from_dict, select, stars_of
 from common import CONFIG, OUTPUT_DIR, bank_abs, utf8_stdout
-from docxfrag import (Copier, append_body, body_children, fix_drawing_ids, keep_leadins, keep_together, make_para, make_run,
-                      new_doc_from, prune_rels, renumber, set_keep_next, tidy_question)
+from docxfrag import (Copier, append_body, body_children, estimate_height_cm, fix_drawing_ids, keep_leadins, keep_together,
+                      make_para, make_run, new_doc_from, numbering_to_text, prune_rels, renumber, set_keep_next,
+                      tidy_question)
 from omml import rich_content
 
 CN = "一二三四五六七八九十"
@@ -83,24 +84,44 @@ def assign_points(rows, total, fixed):
     return pts
 
 
-def add_question(doc, src, row, no, spec_space, scale, suffix="", whole=False):
+def add_question(doc, src, row, no, spec_space, scale, suffix="", whole=False, keep_whole_cm=None):
     """复制一道题并排版：
-    - 去掉原卷题内的空段、压缩表格（表格整张不跨页）；
-    - 选择填空整题不拆页；解答题题干可以跨页，但首段、图表前那段、导语和短标题、插图不单独留在页底；
-    - 题后留答题空白，题目末段与前两行空白同页，其余空白可以接到下一页（避免页底空出一大块）。
+    - 去掉原卷题内的空段、压缩表格（表格整张不跨页），表格下面的文字空开一点；
+    - 选择填空整题不拆页；解答题估计高度不超过 keep_whole_cm 的也整题不拆页（默认取 config.json 的
+      keep_whole_max_cm，约三分之一页；spec 可调大，如冲刺卷用 14 厘米，约大半页），
+      更长的题题干可以跨页，但首段、图表前那段、导语和短标题、插图不单独留在页底；
+    - 题后留答题空白：一个固定高度的空段（保底空白，至少 4 行、约为全部空白的一半）与题目同页，
+      其余空白作为这一段的段后距——排到页底放不下时自动截掉，不会把空行挤到下一页顶部。
       最后一题（多为压轴题）也留足空白，由 --pages 的空白缩放统一控制页数。"""
+    numbering_to_text(src)  # 选项“A.”、小问“（1）”若是自动编号，拼进试卷后会丢，先转成文字
     new = tidy_question(Copier(src, doc).copy(body_children(src)), CONFIG.get("max_image_height_cm"))
     if not any(renumber(el, no, suffix) for el in new[:2]):
         print(f"   ! {row['题目编号']} 没找到题号，未重新编号")
-    if whole or row.get("题型") in ("选择", "填空"):  # whole：spec 的 keep 里列出的题整题不拆页
-        keep_together(new)
+    if keep_whole_cm is None:
+        keep_whole_cm = CONFIG.get("keep_whole_max_cm", 8)
+    if whole or row.get("题型") in ("选择", "填空") or estimate_height_cm(new) <= keep_whole_cm:
+        keep_together(new)  # whole：spec 的 keep 里列出的题
     else:
         keep_leadins(new)
     n = space_lines(row, spec_space, scale)
+    line = CONFIG.get("answer_line_twips", 400)  # 1.5 倍行距的一行约 400 缇
     if n:
         set_keep_next(new[-1])
-        for k in range(n):  # 1.5 倍行距的空行约 400 缇高
-            append_body(doc, make_para([], line=360, keep_next=k < min(n, 2) - 1))
+        m = min(n, max(CONFIG.get("answer_space_keep_min", 4), round(n * CONFIG.get("answer_space_keep_ratio", 0.5))))
+        append_body(doc, make_para([], line=m * line, exact=True, after=(n - m) * line))
+    elif new[-1].tag == qn("w:tbl"):  # 以表格结尾的题（如填空题的幻方）与下一题空开一点
+        append_body(doc, make_para([], line=120, exact=True))
+
+
+def unbreakable(text, size, color):
+    """不会在中间折行的一小段文字。中文任意两字之间都能断行，字连接符 WPS 又不认（还显示成空隙），
+    所以用正文样式（m:nor）的公式对象装这段文字：公式内部没有运算符就不断行，看起来和普通文字一样。"""
+    from docx.oxml import parse_xml
+    m = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+    w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    return parse_xml(f'<m:oMath xmlns:m="{m}" xmlns:w="{w}"><m:r><m:rPr><m:nor/></m:rPr><w:rPr>'
+                     f'<w:rFonts w:ascii="宋体" w:hAnsi="宋体" w:eastAsia="宋体"/><w:color w:val="{color}"/>'
+                     f'<w:sz w:val="{int(size * 2)}"/></w:rPr><m:t>{text}</m:t></m:r></m:oMath>')
 
 
 def add_page_numbers(doc):
@@ -113,16 +134,24 @@ def add_page_numbers(doc):
     for el in list(p._p):
         if el.tag != qn("w:pPr"):
             p._p.remove(el)
-    p.add_run("第 ").font.size = Pt(9)
-    fld = OxmlElement("w:fldSimple")
-    fld.set(qn("w:instr"), "PAGE")
-    r = OxmlElement("w:r")
-    t = OxmlElement("w:t")
-    t.text = "1"
-    r.append(t)
-    fld.append(r)
-    p._p.append(fld)
-    p.add_run(" 页").font.size = Pt(9)
+    p._p.append(make_run("第 ", size=9))
+    # 用复杂域，每个 run 都写明 9 磅：简单域（w:fldSimple）的结果 WPS 刷新后按正文字号显示，数字比两边的汉字大一圈
+    for kind in ("begin", "instr", "separate", "1", "end"):
+        r = make_run("", size=9)
+        r.remove(r.find(qn("w:t")))
+        if kind == "instr":
+            el = OxmlElement("w:instrText")
+            el.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+            el.text = " PAGE "
+        elif kind == "1":
+            el = OxmlElement("w:t")
+            el.text = "1"
+        else:
+            el = OxmlElement("w:fldChar")
+            el.set(qn("w:fldCharType"), kind)
+        r.append(el)
+        p._p.append(r)
+    p._p.append(make_run(" 页", size=9))
 
 
 def source_label(row):
@@ -177,9 +206,9 @@ def group_sections(rows):
 
 
 def build(rows, title, subtitle, answers, spec_space, scores, out_path, convert_math=True, space_scale=1.0,
-          quiet=False, points=None, keep=()):
+          quiet=False, points=None, keep=(), keep_whole_cm=None):
     """points：{题目编号: 分值}。同一大题分值都相同时写在大题标题里，否则在每题题号后标“（n分）”。
-    keep：整题不拆页的题目编号（如画图后接着测量的短题）。"""
+    keep：整题不拆页的题目编号（如画图后接着测量的短题）；keep_whole_cm：解答题估计高度不超过它就整题不拆页。"""
     frags = {str(r["题目编号"]): bank_abs(r["片段文件"]) for r in rows}
     missing = [q for q, p in frags.items() if not os.path.exists(p)]
     if missing:
@@ -218,7 +247,7 @@ def build(rows, title, subtitle, answers, spec_space, scores, out_path, convert_
             p = points.get(str(row["题目编号"])) if points and not uniform else None
             add_question(doc, Document(frags[str(row["题目编号"])]), row, no, spec_space, space_scale,
                          suffix=f"（{p}分）" if p else "",
-                         whole=str(row["题目编号"]) in keep)
+                         whole=str(row["题目编号"]) in keep, keep_whole_cm=keep_whole_cm)
             numbered.append((no, row))
 
     # 文末答案
@@ -235,7 +264,8 @@ def build(rows, title, subtitle, answers, spec_space, scores, out_path, convert_
             for el in rich_content(a["answer"]):
                 p.append(el)
             if a.get("hint"):
-                p.append(make_run("　【提示】", size=10.5, color="595959"))
+                p.append(make_run("　", size=10.5))
+                p.append(unbreakable("【提示】", size=10.5, color="595959"))
                 for el in rich_content(a["hint"]):
                     p.append(el)
         else:
@@ -278,14 +308,12 @@ def build_fit(make, out, pages, max_pages, min_scale):
             w.to_pdf(out, pdf)
             return res, question_pages(pdf)
 
-        for p in range(pages, max_pages + 1):
-            res, n = try_scale(min_scale)
-            if n > p:
-                continue
+        def best_scale(p):
+            """排进 p 页时空白能放到多大（二分）。"""
             res, n = try_scale(1.0)
             if n <= p:
                 return res, n, 1.0
-            lo, hi = min_scale, 1.0  # 二分找放得下的最大空白比例
+            lo, hi = min_scale, 1.0
             while hi - lo > 0.05:
                 mid = (lo + hi) / 2
                 if try_scale(mid)[1] <= p:
@@ -294,9 +322,14 @@ def build_fit(make, out, pages, max_pages, min_scale):
                     hi = mid
             res, n = try_scale(lo)
             return res, n, lo
-        print(f"   ! 空白缩到 {min_scale:.0%} 也排不进 {max_pages} 页，按 {min_scale:.0%} 出卷")
-        res, n = try_scale(min_scale)
-        return res, n, min_scale
+
+        for p in range(pages, max_pages + 1):
+            res, n = try_scale(min_scale)
+            if n <= p:
+                return best_scale(p)
+        # 缩到下限也超过 max_pages：就按缩到下限时的页数出卷，在这个页数内把空白尽量放大
+        print(f"   ! 空白缩到 {min_scale:.0%} 也排不进 {max_pages} 页，排成 {n} 页")
+        return best_scale(n)
 
 
 def summarize(rows):
@@ -397,7 +430,8 @@ def main():
         return build(rows, title, args.subtitle or spec.get("subtitle", ""), answers,
                      spec.get("space", {}), spec.get("scores", {}), out,
                      convert_math=not args.keep_mathtype and CONFIG.get("convert_mathtype", True),
-                     space_scale=scale, quiet=quiet, points=points, keep=set(spec.get("keep", [])))
+                     space_scale=scale, quiet=quiet, points=points, keep=set(spec.get("keep", [])),
+                     keep_whole_cm=spec.get("keep_whole_cm"))
 
     pages = args.pages or spec.get("pages")
     if pages:

@@ -23,5 +23,8 @@
   },
   "answer_space_min_scale": 0.6,
   "max_image_height_cm": 4.5,
-  "default_scores": {"选择": 4, "填空": 4}
+  "default_scores": {"选择": 4, "填空": 4},
+  "keep_whole_max_cm": 8,
+  "answer_space_keep_min": 4,
+  "answer_space_keep_ratio": 0.5
 }
