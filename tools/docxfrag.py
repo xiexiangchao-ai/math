@@ -412,6 +412,9 @@ def keep_leadins(elements):
         if i == 0 or nxt.tag == qn("w:tbl") or _is_figure(nxt) or _is_figure(el) or _is_heading(el) \
                 or el_text(el, eq="x", img="").rstrip().endswith(("：", ":")):
             set_keep_next(el)
+            # 两行以内的题目首段段中也不分页，否则仍会一行留在页底、一行到下页（后面紧跟表格的除外：WPS 会把它连同整张表挪到下一页）
+            if i == 0 and nxt.tag != qn("w:tbl") and el.tag == qn("w:p") and len(el_text(el, eq="xx", img="").strip()) <= 90:
+                _ordered_child(_ppr(el), "keepLines", _PPR_ORDER).attrib.pop(qn("w:val"), None)
 
 
 def tidy_table(tbl):

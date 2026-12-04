@@ -11,9 +11,10 @@ spec.json（字段均可选）：
    "qids": [...额外指定的题...], "exclude": [...], "match": "any",
    "answers": "answers.json", "output": "xxx.docx", "space": {"<qid>": 行数}, "scores": {"选择": 3},
    "pages": 4, "max_pages": 6, "min_space_scale": 0.6,
-   "total": 100, "points": {"<qid>": 分值}, "keep": ["<qid>", ...]}
+   "total": 100, "points": {"<qid>": 分值}, "keep": ["<qid>", ...], "keep_order": false}
   total：按总分自动赋分（选择填空每题分值取 scores，缺省用 config.json 的 default_scores），points 可逐题指定。
   keep：整题不拆页的题（解答题默认允许跨页，像“画图后接着测量”这样的短题可以列在这里）。
+  keep_order：为 true 时大题内按 qids 的顺序排（默认按星级从低到高），手动调题序以减少页数时用。
 
 --dry-run 只列出选中的题并生成答案模板 <输出名>.answers.template.json，不出卷。
 answers.json：{"<qid>": {"answer": "$x=3$", "hint": "一句话提示"}}，公式写在 $...$ 里。
@@ -327,6 +328,10 @@ def main():
     if not rows:
         raise SystemExit("没有符合条件的题目")
     rows = paper_order(rows)
+    if spec.get("keep_order"):  # 大题内按 spec 里 qids 的顺序（paper_order 已按题型分好大题，sorted 是稳定排序）
+        pos = {q: i for i, q in enumerate(spec.get("qids", []))}
+        sec = {t: i for i, t in enumerate(CONFIG["section_order"])}
+        rows = sorted(rows, key=lambda r: (sec.get(r.get("题型"), 99), pos.get(str(r["题目编号"]), len(pos))))
 
     title = args.title or spec.get("title") or "提优练习卷"
     out = args.out or spec.get("output") or os.path.join(OUTPUT_DIR, f"{title}.docx")
