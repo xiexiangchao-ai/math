@@ -21,5 +21,7 @@
     "解方程": {"base": 1, "per_sub": 3, "max": 8},
     "解答": {"base": 4, "per_sub": 3, "bonus_stars": 4, "bonus": 2, "max": 16}
   },
-  "answer_space_min_scale": 0.6
+  "answer_space_min_scale": 0.6,
+  "max_image_height_cm": 4.5,
+  "default_scores": {"选择": 4, "填空": 4}
 }

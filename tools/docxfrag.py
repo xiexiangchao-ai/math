@@ -205,27 +205,35 @@ def _t_nodes(p):
     return [t for t in p.iter(qn("w:t"))]
 
 
-def renumber(p, new_no):
-    """把段落开头的题号改为 new_no（题号可能跨多个 run）。成功返回 True。"""
+def renumber(p, new_no, suffix=""):
+    """把段落开头的题号改为 new_no（题号可能跨多个 run），suffix（如“（10分）”）接在“．”后面。成功返回 True。"""
     nodes = _t_nodes(p)
     text = "".join(t.text or "" for t in nodes)
     m = NUM_RE.match(text)
     if not m:
         return False
     s, e = m.span(2)
+    end = m.end(3)
     pos = 0
     placed = False
     for t in nodes:
         txt = t.text or ""
         a, b = pos, pos + len(txt)
         pos = b
-        if b <= s or a >= e:
-            continue
-        lo, hi = max(s, a) - a, min(e, b) - a
-        repl = "" if placed else str(new_no)
-        placed = True
-        t.text = txt[:lo] + repl + txt[hi:]
-        t.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+        new = txt
+        shift = 0
+        if not (b <= s or a >= e):
+            lo, hi = max(s, a) - a, min(e, b) - a
+            repl = "" if placed else str(new_no)
+            placed = True
+            new = txt[:lo] + repl + txt[hi:]
+            shift = len(repl) - (hi - lo)
+        if suffix and a < end <= b:
+            k = end - a + shift
+            new = new[:k] + suffix + new[k:]
+        if new != txt:
+            t.text = new
+            t.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
     return True
 
 
@@ -379,8 +387,27 @@ def tidy_table(tbl):
         set_keep_next(tr)
 
 
-def tidy_question(elements):
-    """出卷时整理一道题：去掉题内空段（原卷留的答题空白，出卷时统一重新留），压缩表格。返回保留的元素。"""
+_WP = "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}"
+_A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+
+
+def limit_image_height(el, max_cm):
+    """插图高于 max_cm 厘米时等比缩小（嵌入式和浮动图片都处理）。"""
+    max_emu = int(max_cm * 360000)
+    for box in list(el.iter(_WP + "inline")) + list(el.iter(_WP + "anchor")):
+        ext = box.find(_WP + "extent")
+        if ext is None or int(ext.get("cy", 0)) <= max_emu:
+            continue
+        k = max_emu / int(ext.get("cy"))
+        for e in [ext] + list(box.iter(_A + "ext")):
+            if e.get("cx") and e.get("cy"):
+                e.set("cx", str(int(int(e.get("cx")) * k)))
+                e.set("cy", str(int(int(e.get("cy")) * k)))
+
+
+def tidy_question(elements, max_image_cm=None):
+    """出卷时整理一道题：去掉题内空段（原卷留的答题空白，出卷时统一重新留），压缩表格，过大的插图缩小。
+    返回保留的元素。"""
     keep = []
     for i, el in enumerate(elements):
         if i > 0 and is_empty(el):
@@ -388,5 +415,7 @@ def tidy_question(elements):
             continue
         if el.tag == qn("w:tbl"):
             tidy_table(el)
+        if max_image_cm:
+            limit_image_height(el, max_image_cm)
         keep.append(el)
     return keep

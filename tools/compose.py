@@ -10,7 +10,9 @@ spec.json（字段均可选）：
   {"title": "...", "subtitle": "...", "rules": ["方程:3+", {"topic": "线段与角", "stars": "4"}],
    "qids": [...额外指定的题...], "exclude": [...], "match": "any",
    "answers": "answers.json", "output": "xxx.docx", "space": {"<qid>": 行数}, "scores": {"选择": 3},
-   "pages": 4, "max_pages": 6}
+   "pages": 4, "max_pages": 6, "min_space_scale": 0.6,
+   "total": 100, "points": {"<qid>": 分值}}
+  total：按总分自动赋分（选择填空每题分值取 scores，缺省用 config.json 的 default_scores），points 可逐题指定。
 
 --dry-run 只列出选中的题并生成答案模板 <输出名>.answers.template.json，不出卷。
 answers.json：{"<qid>": {"answer": "$x=3$", "hint": "一句话提示"}}，公式写在 $...$ 里。
@@ -23,6 +25,7 @@ import sys
 from collections import Counter
 
 from docx import Document
+from docx.oxml.ns import qn
 
 from bankselect import load_bank, paper_order, parse_rule, rule_from_dict, select, stars_of
 from common import CONFIG, OUTPUT_DIR, bank_abs, utf8_stdout
@@ -51,21 +54,51 @@ def space_lines(row, spec_space, scale=1.0):
     return max(round(lines * scale), 3) if lines else 0
 
 
-def add_question(doc, src, row, no, spec_space, scale):
+def assign_points(rows, total, fixed):
+    """给每题赋分，总分 total：fixed 里有的题型（如选择、填空）按每题固定分；剩下的分数按分量分给其余的题
+    （解答题 3★/4★/5★ 记 8/10/12，小问超过 2 个每多一问加 1；计算、解方程按 3/4 计），用最大余数法凑整。"""
+    pts, rest = {}, []
+    for r in rows:
+        qid, t = str(r["题目编号"]), r.get("题型")
+        if fixed.get(t):
+            pts[qid] = int(fixed[t])
+        else:
+            w = {3: 8, 4: 10, 5: 12}.get(stars_of(r), 8) + max(int(r.get("小问数") or 0) - 2, 0)
+            rest.append((qid, w * (0.75 if t in ("计算", "解方程") else 1)))
+    left = total - sum(pts.values())
+    if rest:
+        if left <= 0:
+            raise SystemExit(f"选择填空已占 {total - left} 分，没有剩余分数给其余题目")
+        W = sum(w for _, w in rest)
+        raw = [(q, left * w / W) for q, w in rest]
+        for q, x in raw:
+            pts[q] = int(x)
+        for q, x in sorted(raw, key=lambda t: t[1] - int(t[1]), reverse=True)[:left - sum(int(x) for _, x in raw)]:
+            pts[q] += 1
+    elif left:
+        print(f"   ! 各题分值合计 {total - left}，与总分 {total} 不符")
+    return pts
+
+
+def add_question(doc, src, row, no, spec_space, scale, suffix="", last=False):
     """复制一道题并排版：
     - 去掉原卷题内的空段、压缩表格（表格整张不跨页）；
     - 选择填空整题不拆页；解答题题干可以跨页；
-    - 题后留答题空白，题目末段与前两行空白同页，其余空白可以接到下一页（避免页底空出一大块）。"""
-    new = tidy_question(Copier(src, doc).copy(body_children(src)))
-    if not any(renumber(el, no) for el in new[:2]):
+    - 题后留答题空白，题目末段与前两行空白同页，其余空白可以接到下一页（避免页底空出一大块）；
+    - 最后一题的空白除前两行外改成段后间距：到页底自动截掉，不会单独多出一页空白（答案本来就另起一页）。"""
+    new = tidy_question(Copier(src, doc).copy(body_children(src)), CONFIG.get("max_image_height_cm"))
+    if not any(renumber(el, no, suffix) for el in new[:2]):
         print(f"   ! {row['题目编号']} 没找到题号，未重新编号")
     if row.get("题型") in ("选择", "填空"):
         keep_together(new)
     n = space_lines(row, spec_space, scale)
     if n:
         set_keep_next(new[-1])
-        for k in range(n):
-            append_body(doc, make_para([], line=360, keep_next=k < min(n, 2) - 1))
+        paras = min(n, 2) if last else n
+        for k in range(paras):
+            # 1.5 倍行距的空行约 400 缇高
+            after = (n - paras) * 400 if last and k == paras - 1 else 0
+            append_body(doc, make_para([], line=360, after=after, keep_next=k < min(n, 2) - 1))
 
 
 def source_label(row):
@@ -120,13 +153,17 @@ def group_sections(rows):
 
 
 def build(rows, title, subtitle, answers, spec_space, scores, out_path, convert_math=True, space_scale=1.0,
-          quiet=False):
+          quiet=False, points=None):
+    """points：{题目编号: 分值}。同一大题分值都相同时写在大题标题里，否则在每题题号后标“（n分）”。"""
     frags = {str(r["题目编号"]): bank_abs(r["片段文件"]) for r in rows}
     missing = [q for q, p in frags.items() if not os.path.exists(p)]
     if missing:
         raise SystemExit(f"片段文件不存在：{missing}")
 
     doc = new_doc_from(frags[str(rows[0]["题目编号"])])
+    # 有的原卷开了“文档网格（对齐到行）”，1.5 倍行距的空行会被拉成两格高，留白和版面都失控；出卷统一不用网格
+    for grid in doc.element.body.iter(qn("w:docGrid")):
+        grid.attrib.pop(qn("w:type"), None)
     append_body(doc, make_para([make_run(title, bold=True, size=16, font_east="黑体")], align="center", after=120))
     if subtitle:
         append_body(doc, make_para([make_run(subtitle, size=10.5)], align="center", after=120))
@@ -138,14 +175,24 @@ def build(rows, title, subtitle, answers, spec_space, scores, out_path, convert_
     for si, (qtype, items) in enumerate(group_sections(rows)):
         name = CONFIG["section_titles"].get(qtype, qtype)
         info = f"（共 {len(items)} 题"
-        if scores.get(qtype):
+        sec_pts = [points.get(str(r["题目编号"])) for r in items] if points else []
+        uniform = bool(sec_pts) and None not in sec_pts and len(set(sec_pts)) == 1
+        if uniform and len(items) == 1:
+            info += f"，共 {sec_pts[0]} 分"
+        elif uniform:
+            info += f"，每题 {sec_pts[0]} 分，共 {sum(sec_pts)} 分"
+        elif sec_pts and None not in sec_pts:
+            info += f"，共 {sum(sec_pts)} 分"
+        elif scores.get(qtype):
             info += f"，每题 {scores[qtype]} 分"
         info += "）"
         append_body(doc, make_para([make_run(f"{CN[si]}、{name}{info}", bold=True, size=12, font_east="黑体")],
                                    before=200, after=100, keep_next=True))
         for row in items:
             no += 1
-            add_question(doc, Document(frags[str(row["题目编号"])]), row, no, spec_space, space_scale)
+            p = points.get(str(row["题目编号"])) if points and not uniform else None
+            add_question(doc, Document(frags[str(row["题目编号"])]), row, no, spec_space, space_scale,
+                         suffix=f"（{p}分）" if p else "", last=no == len(rows))
             numbered.append((no, row))
 
     # 文末答案
@@ -248,6 +295,7 @@ def main():
     ap.add_argument("--keep-mathtype", action="store_true", help="保留原 MathType 对象，不转成 Word 公式")
     ap.add_argument("--pages", type=int, help="题目部分尽量排进几页（自动缩放答题空白，放不下再加页）")
     ap.add_argument("--max-pages", type=int, help="配合 --pages：最多放宽到几页，默认 6")
+    ap.add_argument("--total", type=int, help="总分，如 100：选择填空按每题固定分，其余分数按星级和小问数分给解答题")
     args = ap.parse_args()
 
     spec = {}
@@ -302,16 +350,27 @@ def main():
 
     answers, file_answers = collect_answers(rows, args.answers or spec.get("answers"), base_dir)
 
+    # 赋分：给了总分就自动分配（spec 的 points 可逐题覆盖），否则只按 scores 在大题标题写每题分值
+    total = args.total or spec.get("total")
+    points = {str(k): int(v) for k, v in spec.get("points", {}).items()}
+    if total:
+        fixed = {**CONFIG.get("default_scores", {}), **spec.get("scores", {})}
+        auto = assign_points([r for r in rows if str(r["题目编号"]) not in points], int(total) - sum(points.values()),
+                             fixed)
+        points = {**auto, **points}
+        print("赋分：" + "，".join(f"{t} {sum(points[str(r['题目编号'])] for r in g)} 分" for t, g in group_sections(rows))
+              + f"，合计 {sum(points.values())} 分")
+
     def make(scale=1.0, quiet=False):
         return build(rows, title, args.subtitle or spec.get("subtitle", ""), answers,
                      spec.get("space", {}), spec.get("scores", {}), out,
                      convert_math=not args.keep_mathtype and CONFIG.get("convert_mathtype", True),
-                     space_scale=scale, quiet=quiet)
+                     space_scale=scale, quiet=quiet, points=points)
 
     pages = args.pages or spec.get("pages")
     if pages:
         max_pages = args.max_pages or spec.get("max_pages") or max(int(pages), 6)
-        min_scale = CONFIG.get("answer_space_min_scale", 0.6)
+        min_scale = spec.get("min_space_scale") or CONFIG.get("answer_space_min_scale", 0.6)
         (numbered, lacking), n, scale = build_fit(make, out, int(pages), int(max_pages), min_scale)
         make(scale)  # 最终版再生成一次，打印公式转换结果
         print(f"题目 {n} 页（目标 {pages} 页），答题空白按规则的 {scale:.0%}")
