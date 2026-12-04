@@ -18,7 +18,8 @@
   },
   "answer_space": {
     "计算": {"base": 0, "per_sub": 3, "max": 6},
-    "解方程": {"base": 0, "per_sub": 3, "max": 6},
-    "解答": {"base": 3, "per_sub": 2, "bonus_stars": 5, "bonus": 2, "max": 10}
-  }
+    "解方程": {"base": 1, "per_sub": 3, "max": 8},
+    "解答": {"base": 4, "per_sub": 3, "bonus_stars": 4, "bonus": 2, "max": 16}
+  },
+  "answer_space_min_scale": 0.6
 }

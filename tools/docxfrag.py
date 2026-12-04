@@ -301,3 +301,92 @@ def set_page_break_before(p):
                 idx = i + 1
         ppr.insert(idx, OxmlElement("w:pageBreakBefore"))
     return True
+
+
+# ---------------------------------------------------------------- 出卷排版：分页控制、表格压缩
+
+# w:pPr、w:trPr 子元素的 schema 顺序，插入新属性时按此定位
+_PPR_ORDER = ["pStyle", "keepNext", "keepLines", "pageBreakBefore", "framePr", "widowControl", "numPr",
+              "suppressLineNumbers", "pBdr", "shd", "tabs", "suppressAutoHyphens", "kinsoku", "wordWrap",
+              "overflowPunct", "topLinePunct", "autoSpaceDE", "autoSpaceDN", "bidi", "adjustRightInd",
+              "snapToGrid", "spacing", "ind", "contextualSpacing", "mirrorIndents", "suppressOverlap", "jc",
+              "textDirection", "textAlignment", "textboxTightWrap", "outlineLvl", "divId", "cnfStyle", "rPr",
+              "sectPr", "pPrChange"]
+_TRPR_ORDER = ["cnfStyle", "divId", "gridBefore", "gridAfter", "wBefore", "wAfter", "cantSplit", "trHeight",
+               "tblHeader", "tblCellSpacing", "jc", "hidden", "ins", "del", "trPrChange"]
+
+
+def _ordered_child(parent, name, order):
+    """取 parent 下的 w:name；没有就按 schema 顺序插入一个新的。"""
+    from docx.oxml import OxmlElement
+    el = parent.find(qn("w:" + name))
+    if el is not None:
+        return el
+    el = OxmlElement("w:" + name)
+    later = {qn("w:" + n) for n in order[order.index(name) + 1:]}
+    for i, child in enumerate(parent):
+        if child.tag in later:
+            parent.insert(i, el)
+            return el
+    parent.append(el)
+    return el
+
+
+def _ppr(p):
+    from docx.oxml import OxmlElement
+    ppr = p.find(qn("w:pPr"))
+    if ppr is None:
+        ppr = OxmlElement("w:pPr")
+        p.insert(0, ppr)
+    return ppr
+
+
+def paragraphs_of(el):
+    """段落本身，或表格里的所有段落。"""
+    return [el] if el.tag == qn("w:p") else list(el.iter(qn("w:p")))
+
+
+def set_keep_next(el):
+    """与下段同页。原卷里常见 <w:keepNext w:val="0"/>，要改成开启。"""
+    for p in paragraphs_of(el):
+        _ordered_child(_ppr(p), "keepNext", _PPR_ORDER).attrib.pop(qn("w:val"), None)
+
+
+def keep_together(elements):
+    """一组元素尽量排在同一页：除最后一个外都与下段同页。"""
+    for el in elements[:-1]:
+        set_keep_next(el)
+
+
+def tidy_table(tbl):
+    """压缩表格：去掉固定行高、单元格段落单倍行距无段前段后；行不拆开，整张表不跨页。"""
+    rows = list(tbl.iter(qn("w:tr")))
+    for tr in rows:
+        trpr = tr.find(qn("w:trPr"))
+        if trpr is None:
+            from docx.oxml import OxmlElement
+            trpr = OxmlElement("w:trPr")
+            tr.insert(1 if len(tr) and tr[0].tag == qn("w:tblPrEx") else 0, trpr)
+        for h in trpr.findall(qn("w:trHeight")):
+            trpr.remove(h)
+        _ordered_child(trpr, "cantSplit", _TRPR_ORDER).attrib.pop(qn("w:val"), None)
+    for p in tbl.iter(qn("w:p")):
+        sp = _ordered_child(_ppr(p), "spacing", _PPR_ORDER)
+        sp.attrib.clear()
+        for k, v in (("before", "0"), ("after", "0"), ("line", "240"), ("lineRule", "auto")):
+            sp.set(qn("w:" + k), v)
+    for tr in rows[:-1]:
+        set_keep_next(tr)
+
+
+def tidy_question(elements):
+    """出卷时整理一道题：去掉题内空段（原卷留的答题空白，出卷时统一重新留），压缩表格。返回保留的元素。"""
+    keep = []
+    for i, el in enumerate(elements):
+        if i > 0 and is_empty(el):
+            el.getparent().remove(el)
+            continue
+        if el.tag == qn("w:tbl"):
+            tidy_table(el)
+        keep.append(el)
+    return keep

@@ -4,11 +4,13 @@
   python compose.py --rule "方程:3+" --rule "线段与角:4" --title "方程与线段角提优卷" --dry-run
   python compose.py --rule "方程:3+" --rule "线段与角:4" --title "..." --answers answers.json
   python compose.py spec.json
+  python compose.py spec.json --pages 4        题目尽量排进 4 页（缩答题空白，放不下再加页，最多 6 页）
 
 spec.json（字段均可选）：
   {"title": "...", "subtitle": "...", "rules": ["方程:3+", {"topic": "线段与角", "stars": "4"}],
    "qids": [...额外指定的题...], "exclude": [...], "match": "any",
-   "answers": "answers.json", "output": "xxx.docx", "space": {"<qid>": 行数}, "scores": {"选择": 3}}
+   "answers": "answers.json", "output": "xxx.docx", "space": {"<qid>": 行数}, "scores": {"选择": 3},
+   "pages": 4, "max_pages": 6}
 
 --dry-run 只列出选中的题并生成答案模板 <输出名>.answers.template.json，不出卷。
 answers.json：{"<qid>": {"answer": "$x=3$", "hint": "一句话提示"}}，公式写在 $...$ 里。
@@ -24,14 +26,15 @@ from docx import Document
 
 from bankselect import load_bank, paper_order, parse_rule, rule_from_dict, select, stars_of
 from common import CONFIG, OUTPUT_DIR, bank_abs, utf8_stdout
-from docxfrag import (Copier, append_body, body_children, fix_drawing_ids, make_para, make_run, new_doc_from,
-                      prune_rels, renumber)
+from docxfrag import (Copier, append_body, body_children, fix_drawing_ids, keep_together, make_para, make_run,
+                      new_doc_from, prune_rels, renumber, set_keep_next, tidy_question)
 from omml import rich_content
 
 CN = "一二三四五六七八九十"
 
 
-def space_lines(row, spec_space):
+def space_lines(row, spec_space, scale=1.0):
+    """答题空白行数。spec 或索引表里指定的按原值；按规则算的乘以 scale（压页数时缩小），最少 3 行。"""
     qid = str(row["题目编号"])
     if qid in spec_space:
         return int(spec_space[qid])
@@ -44,7 +47,25 @@ def space_lines(row, spec_space):
     lines = rule.get("base", 0) + rule.get("per_sub", 0) * n_sub
     if stars_of(row) >= rule.get("bonus_stars", 99):
         lines += rule.get("bonus", 0)
-    return min(lines, rule.get("max", lines))
+    lines = min(lines, rule.get("max", lines))
+    return max(round(lines * scale), 3) if lines else 0
+
+
+def add_question(doc, src, row, no, spec_space, scale):
+    """复制一道题并排版：
+    - 去掉原卷题内的空段、压缩表格（表格整张不跨页）；
+    - 选择填空整题不拆页；解答题题干可以跨页；
+    - 题后留答题空白，题目末段与前两行空白同页，其余空白可以接到下一页（避免页底空出一大块）。"""
+    new = tidy_question(Copier(src, doc).copy(body_children(src)))
+    if not any(renumber(el, no) for el in new[:2]):
+        print(f"   ! {row['题目编号']} 没找到题号，未重新编号")
+    if row.get("题型") in ("选择", "填空"):
+        keep_together(new)
+    n = space_lines(row, spec_space, scale)
+    if n:
+        set_keep_next(new[-1])
+        for k in range(n):
+            append_body(doc, make_para([], line=360, keep_next=k < min(n, 2) - 1))
 
 
 def source_label(row):
@@ -98,7 +119,8 @@ def group_sections(rows):
     return sections
 
 
-def build(rows, title, subtitle, answers, spec_space, scores, out_path, convert_math=True):
+def build(rows, title, subtitle, answers, spec_space, scores, out_path, convert_math=True, space_scale=1.0,
+          quiet=False):
     frags = {str(r["题目编号"]): bank_abs(r["片段文件"]) for r in rows}
     missing = [q for q, p in frags.items() if not os.path.exists(p)]
     if missing:
@@ -123,13 +145,7 @@ def build(rows, title, subtitle, answers, spec_space, scores, out_path, convert_
                                    before=200, after=100, keep_next=True))
         for row in items:
             no += 1
-            qid = str(row["题目编号"])
-            src = Document(frags[qid])
-            new = Copier(src, doc).copy(body_children(src))
-            if not any(renumber(el, no) for el in new[:2]):
-                print(f"   ! {qid} 没找到题号，未重新编号")
-            for _ in range(space_lines(row, spec_space)):
-                append_body(doc, make_para([], line=360))
+            add_question(doc, Document(frags[str(row["题目编号"])]), row, no, spec_space, space_scale)
             numbered.append((no, row))
 
     # 文末答案
@@ -159,11 +175,53 @@ def build(rows, title, subtitle, answers, spec_space, scores, out_path, convert_
         from mathtype import convert_document
         ok, failed = convert_document(doc)
         prune_rels(doc)
-        print(f"公式转换：{ok} 个转为可编辑公式" + (f"，{len(failed)} 个保留为 MathType：{failed}" if failed else ""))
+        quiet or print(f"公式转换：{ok} 个转为可编辑公式" + (f"，{len(failed)} 个保留为 MathType：{failed}" if failed else ""))
     fix_drawing_ids(doc)
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     doc.save(out_path)
     return numbered, lacking
+
+
+def question_pages(pdf_path):
+    """题目部分占几页（“参考答案与提示”另起一页，它前面的页数）。"""
+    import pymupdf
+    with pymupdf.open(pdf_path) as pdf:
+        for i, page in enumerate(pdf):
+            if page.search_for("参考答案与提示"):
+                return i
+        return len(pdf)
+
+
+def build_fit(make, out, pages, max_pages, min_scale):
+    """调整答题空白，让题目尽量排进 pages 页：空白从规则值缩到 min_scale 倍仍放不下，就放宽一页，最多 max_pages 页。
+    make(scale, quiet) 生成 docx 并返回 build 的结果。返回 (结果, 题目页数, scale)。"""
+    from render import WPS
+    pdf = os.path.splitext(out)[0] + ".pdf"
+    with WPS() as w:
+        def try_scale(s):
+            res = make(s, True)
+            w.to_pdf(out, pdf)
+            return res, question_pages(pdf)
+
+        for p in range(pages, max_pages + 1):
+            res, n = try_scale(min_scale)
+            if n > p:
+                continue
+            res, n = try_scale(1.0)
+            if n <= p:
+                return res, n, 1.0
+            lo, hi = min_scale, 1.0  # 二分找放得下的最大空白比例
+            while hi - lo > 0.05:
+                mid = (lo + hi) / 2
+                if try_scale(mid)[1] <= p:
+                    lo = mid
+                else:
+                    hi = mid
+            res, n = try_scale(lo)
+            return res, n, lo
+        print(f"   ! 空白缩到 {min_scale:.0%} 也排不进 {max_pages} 页，按 {min_scale:.0%} 出卷")
+        res, n = try_scale(min_scale)
+        return res, n, min_scale
 
 
 def summarize(rows):
@@ -188,6 +246,8 @@ def main():
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--no-pdf", action="store_true")
     ap.add_argument("--keep-mathtype", action="store_true", help="保留原 MathType 对象，不转成 Word 公式")
+    ap.add_argument("--pages", type=int, help="题目部分尽量排进几页（自动缩放答题空白，放不下再加页）")
+    ap.add_argument("--max-pages", type=int, help="配合 --pages：最多放宽到几页，默认 6")
     args = ap.parse_args()
 
     spec = {}
@@ -241,9 +301,22 @@ def main():
         return
 
     answers, file_answers = collect_answers(rows, args.answers or spec.get("answers"), base_dir)
-    numbered, lacking = build(rows, title, args.subtitle or spec.get("subtitle", ""), answers,
-                              spec.get("space", {}), spec.get("scores", {}), out,
-                              convert_math=not args.keep_mathtype and CONFIG.get("convert_mathtype", True))
+
+    def make(scale=1.0, quiet=False):
+        return build(rows, title, args.subtitle or spec.get("subtitle", ""), answers,
+                     spec.get("space", {}), spec.get("scores", {}), out,
+                     convert_math=not args.keep_mathtype and CONFIG.get("convert_mathtype", True),
+                     space_scale=scale, quiet=quiet)
+
+    pages = args.pages or spec.get("pages")
+    if pages:
+        max_pages = args.max_pages or spec.get("max_pages") or max(int(pages), 6)
+        min_scale = CONFIG.get("answer_space_min_scale", 0.6)
+        (numbered, lacking), n, scale = build_fit(make, out, int(pages), int(max_pages), min_scale)
+        make(scale)  # 最终版再生成一次，打印公式转换结果
+        print(f"题目 {n} 页（目标 {pages} 页），答题空白按规则的 {scale:.0%}")
+    else:
+        numbered, lacking = make()
     print(f"已生成：{out}")
     save_answers_to_index(rows, file_answers)
     if lacking:

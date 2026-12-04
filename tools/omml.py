@@ -1,7 +1,8 @@
 """把含 $...$ 的答案文字转成 Word 段落内容：普通文字 → w:r，公式 → m:oMath（Word/WPS 原生可编辑公式）。
 
 只支持初中答案里常用的 LaTeX 子集：
-  \\frac \\dfrac \\tfrac  ^ _  \\sqrt[n]{}  \\text{}  \\left \\right  以及常见符号（\\angle \\circ \\times \\le ...）。
+  \\frac \\dfrac \\tfrac  ^ _  \\sqrt[n]{}  \\text{}  \\left \\right  \\begin{cases}  \\overset{\\frown}{AB}
+  以及常见符号（\\angle \\circ \\times \\le \\mid \\sim ...）。
 """
 import re
 
@@ -23,6 +24,8 @@ SYMBOLS = {
     "{": "{", "}": "}", "|": "‖", "quad": " ", "qquad": "  ", ",": " ", ";": " ",
     " ": " ", "!": "", "displaystyle": "", "left": "", "right": "", "big": "", "Big": "",
     "lbrace": "{", "rbrace": "}", "langle": "⟨", "rangle": "⟩", "odot": "⊙", "square": "□",
+    "mid": "∣", "nmid": "∤", "sim": "～", "leqslant": "≤", "geqslant": "≥", "vert": "|", "colon": ":",
+    "subset": "⊂", "frown": "⌒", "&": "", "emptyset": "∅", "varnothing": "∅", "Leftarrow": "⇐", "leftarrow": "←",
 }
 FRACS = {"frac", "dfrac", "tfrac"}
 TEXTS = {"text", "mathrm", "textrm", "mbox", "operatorname"}
@@ -114,6 +117,33 @@ class Parser:
             return tmp
         return [("t", t, False)]
 
+    def _env_rows(self):
+        """读到配对的 \\end{...} 为止，按顶层的 \\\\ 切成多行，每行单独解析。"""
+        rows, cur, depth = [], [], 0
+        while self.peek() is not None:
+            t = self.next()
+            if t == "\\begin":
+                depth += 1
+            elif t == "\\end":
+                if depth == 0:
+                    self.group()
+                    break
+                depth -= 1
+            if t == "\\\\" and depth == 0:
+                rows.append(cur)
+                cur = []
+            else:
+                cur.append(t)
+        rows.append(cur)
+        out = []
+        for toks in rows:
+            sub = Parser("")
+            sub.toks = toks
+            seq = sub.parse_seq()
+            if seq:
+                out.append(seq)
+        return out
+
     def _delim(self):
         t = self.next() or ""
         if t == ".":
@@ -148,6 +178,18 @@ class Parser:
             rad.append(_m("deg", *build(deg)))
             rad.append(_m("e", *build(body)))
             out.append(rad)
+        elif name == "begin":  # 只支持 cases（方程组）：左大括号 + 多行对齐
+            env = "".join(n[1] for n in self.group() if isinstance(n, tuple))
+            arr = _m("eqArr", *[_m("e", *build(r)) for r in self._env_rows()])
+            beg, end = ("{", "") if env == "cases" else ("", "")
+            out.append(_m("d", _m("dPr", _m("begChr", val=beg), _m("endChr", val=end)), _m("e", arr)))
+        elif name in ("overset", "stackrel"):  # \overset{\frown}{AB}：上方加符号
+            top, base = self.group(), self.group()
+            if [n[1] for n in top if isinstance(n, tuple)] == ["⌒"]:  # 圆弧：可伸缩的上括弧盖住整个弧名
+                pr = _m("groupChrPr", _m("chr", val="⏜"), _m("pos", val="top"), _m("vertJc", val="bot"))
+                out.append(_m("groupChr", pr, _m("e", *build(base))))
+            else:
+                out.append(_m("limUpp", _m("e", *build(base)), _m("lim", *build(top))))
         elif name in TEXTS:
             seq = self.group()
             out.append(("t", "".join(n[1] for n in seq if isinstance(n, tuple)), True))
