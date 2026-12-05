@@ -15,17 +15,19 @@ QSTART_IMG_RE = re.compile(r"^[\s\x00]*(\d{1,2})\s*(?:[.．、](?!\d)|\x00)")
 SECTION_WORD_RE = re.compile(r"^\s*(?:单项)?(?:选择|填空|计算|简答|解答|解方程|解下列|综合|作图|简便计算|探究|应用)")
 # “【第二卷，共4道题，满分20分】”这类分卷标记：只结束上一题，不改变当前大题
 PART_RE = re.compile(r"^\s*[【\[（(]?\s*第\s*[一二三四ⅠⅡⅢ1-4]\s*(?:卷|部分)")
-ANSWER_RE = re.compile(r"^\s*[【\[]?\s*(参考答案|答案与解析|答案解析|试题解析|答案)\s*[】\]]?\s*$")
+ANSWER_RE = re.compile(r"^\s*[【\[]?\s*(参考答案与解析|参考答案|答案与解析|答案解析|试题解析|答案)\s*[】\]]?\s*$")
+TOPIC_RE = re.compile(r"^\s*题型\s*[0-9一二三四五六七八九十]+\s")  # 专题讲义的“题型1 绝对值的意义与化简（共7小题）”
 SUB_RE = re.compile(r"^\s*(?:[（(]\s*(\d{1,2})\s*[）)]|([①②③④⑤⑥⑦⑧]))")
 SCORE_EACH_RE = re.compile(r"每\s*(?:小\s*)?[题空]\s*(\d+)\s*分")
 SCORE_ONE_RE = re.compile(r"第\s*(\d+)\s*题\s*(\d+)\s*分")
 
 
 def is_heading(txt):
-    """大题标题：“一、选择题……”，或用 Word 自动编号、正文里没有“一、”的“选择题（本大题共6题……）”。"""
+    """大题标题：“一、选择题……”，或用 Word 自动编号、正文里没有“一、”的“选择题（本大题共6题……）”，
+    或专题讲义的“题型1 ……”。"""
     if len(txt) >= 80:
         return False
-    if HEADING_RE.match(txt):
+    if HEADING_RE.match(txt) or TOPIC_RE.match(txt):
         return True
     return bool(SECTION_WORD_RE.match(txt)) and ("分" in txt or "题" in txt[:8])
 

@@ -56,11 +56,11 @@ def validate(pending, ratings, knowledge):
             from textdoc import check_content
             high = isinstance(r.get("stars"), int) and r["stars"] >= CONFIG.get("min_stars", 3)
             if not r.get("content"):
-                if high:
+                if high and not r.get("dup"):  # 已确认重复的题出卷用原题，不必转写
                     errors.append(f"{qid}: PDF 来源、{r['stars']}★ 的题必须在 content 里完整转写题目")
             else:
                 errors += [f"{qid}: {p}" for p in check_content(r["content"], len(q.get("figures", [])), q["no"])]
-        if isinstance(r.get("stars"), int) and r["stars"] >= CONFIG.get("min_stars", 3) and not r.get("answer"):
+        if isinstance(r.get("stars"), int) and r["stars"] >= CONFIG.get("min_stars", 3) and not r.get("answer")                 and not r.get("dup"):
             errors.append(f"{qid}: {r['stars']}★ 的题必须写 answer（hint 建议也写）")
     extra = set(ratings) - {q["qid"] for q in pending["questions"]}
     errors += [f"{qid}: pending.json 里没有这道题" for qid in sorted(extra)]

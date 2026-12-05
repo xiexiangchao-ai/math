@@ -128,11 +128,11 @@ def segment_pdf(path):
         if len(t) < 40 and PART_RE.match(t):  # 分卷标记常居中，先于缩进判断；只作上一题的终点
             marks.append((l, "part", None))
             continue
-        if l.rect.x0 > left + 12:
-            continue
-        if ANSWER_RE.match(t):
+        if ANSWER_RE.match(t):  # 答案区标题常居中，先于缩进判断
             marks.append((l, "end", None))
             break
+        if l.rect.x0 > left + 12:
+            continue
         if not QSTART_RE.match(t) and is_heading(t):
             marks.append((l, "heading", t))
             continue

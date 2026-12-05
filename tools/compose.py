@@ -441,9 +441,18 @@ def main():
     rows = select(rules, match, bank, exclude=spec.get("exclude", [])) if rules else []
     have = {str(r["题目编号"]) for r in rows}
     by_id = {str(r["题目编号"]): r for r in bank}
+    if any(q not in by_id for q in spec.get("qids", [])):
+        # spec 里点名的题，星级不够或标了重复也可以出卷（例如按讲义整理的专题卷），只要有片段
+        import index
+        for r in index.read_questions():
+            q = str(r["题目编号"])
+            if q in spec["qids"] and q not in by_id and r.get("片段文件") and os.path.exists(bank_abs(r["片段文件"])):
+                by_id[q] = r
+                print(f"   · {q}：{stars_of(r)}★" + (f"、重复于 {r['重复于']}" if r.get("重复于") else "")
+                      + "，按 spec 指定出卷")
     for qid in spec.get("qids", []):
         if qid not in by_id:
-            print(f"   ! 题库中没有 {qid}")
+            print(f"   ! 题库中没有 {qid}（或没有片段文件）")
         elif qid not in have:
             rows.append(by_id[qid])
             have.add(qid)
