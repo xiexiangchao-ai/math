@@ -563,7 +563,7 @@ def limit_image_height(el, max_cm):
 
 def tidy_question(elements, max_image_cm=None):
     """出卷时整理一道题：去掉题内空段（原卷留的答题空白，出卷时统一重新留），压缩表格，过大的插图缩小，
-    表格下面的文字空开一点。
+    表格和插图下面的文字空开一点。
     返回保留的元素。"""
     keep = []
     for i, el in enumerate(elements):
@@ -575,11 +575,12 @@ def tidy_question(elements, max_image_cm=None):
         if max_image_cm:
             limit_image_height(el, max_image_cm)
         keep.append(el)
-    for tbl, p in zip(keep, keep[1:]):  # 表格下面紧接的文字空开 5 磅，不贴着表格底线
-        if tbl.tag == qn("w:tbl") and p.tag == qn("w:p"):
+    for prev, p in zip(keep, keep[1:]):  # 表格下面紧接的文字空开 5 磅、插图下面空开 8 磅，不贴着表格底线或图
+        gap = 100 if prev.tag == qn("w:tbl") else 160 if _is_figure(prev) else 0
+        if gap and p.tag == qn("w:p") and not _is_figure(p):
             sp = _ordered_child(_ppr(p), "spacing", _PPR_ORDER)
-            if int(sp.get(qn("w:before")) or 0) < 100:
-                sp.set(qn("w:before"), "100")
+            if int(sp.get(qn("w:before")) or 0) < gap:
+                sp.set(qn("w:before"), str(gap))
                 sp.attrib.pop(qn("w:beforeLines"), None)
                 sp.attrib.pop(qn("w:beforeAutospacing"), None)
     return keep
