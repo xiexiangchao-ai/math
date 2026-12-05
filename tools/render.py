@@ -35,6 +35,21 @@ class WPS:
             raise RuntimeError(f"WPS 没有生成 PDF：{pdf_path}")
         return pdf_path
 
+    def bookmark_pages(self, docx_path, prefix=""):
+        """排版后每个书签（名字以 prefix 开头）所在的页码：{书签名: 页码}。"""
+        doc = self.app.Documents.Open(os.path.abspath(docx_path), False, True)
+        try:
+            doc.Repaginate()
+            marks = doc.Bookmarks
+            out = {}
+            for i in range(1, marks.Count + 1):
+                bm = marks.Item(i)
+                if bm.Name.startswith(prefix):
+                    out[bm.Name] = bm.Range.Information(3)  # wdActiveEndPageNumber
+            return out
+        finally:
+            doc.Close(False)
+
     def __exit__(self, *exc):
         try:
             self.app.Quit()

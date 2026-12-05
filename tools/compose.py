@@ -90,8 +90,8 @@ def add_question(doc, src, row, no, spec_space, scale, suffix="", whole=False, k
     - 选择填空整题不拆页；解答题估计高度不超过 keep_whole_cm 的也整题不拆页（默认取 config.json 的
       keep_whole_max_cm，约三分之一页；spec 可调大，如冲刺卷用 14 厘米，约大半页），
       更长的题题干可以跨页，但首段、图表前那段、导语和短标题、插图不单独留在页底；
-    - 题后留答题空白：一个固定高度的空段（保底空白，至少 4 行、约为全部空白的一半）与题目同页，
-      其余空白作为这一段的段后距——排到页底放不下时自动截掉，不会把空行挤到下一页顶部。
+    - 题后留答题空白：每行一个固定行高的空段（老师在 Word 里回车/删除就能增减），前面一半（至少 4 行，
+      保底空白）与题目同页；其余的空行排到页底放不下时，由 trim_spilled_space 删掉挤到下一页顶部的那几行。
       最后一题（多为压轴题）也留足空白，由 --pages 的空白缩放统一控制页数。"""
     numbering_to_text(src)  # 选项“A.”、小问“（1）”若是自动编号，拼进试卷后会丢，先转成文字
     new = tidy_question(Copier(src, doc).copy(body_children(src)), CONFIG.get("max_image_height_cm"))
@@ -108,9 +108,75 @@ def add_question(doc, src, row, no, spec_space, scale, suffix="", whole=False, k
     if n:
         set_keep_next(new[-1])
         m = min(n, max(CONFIG.get("answer_space_keep_min", 4), round(n * CONFIG.get("answer_space_keep_ratio", 0.5))))
-        append_body(doc, make_para([], line=m * line, exact=True, after=(n - m) * line))
+        for k in range(1, n + 1):  # 每行一个固定行高的空段，老师可以回车/删除增减；前 m 行与题目同页
+            p = make_para([], line=line, exact=True, keep_next=k < m)
+            add_bookmark(p, f"{SPACE_MARK}{no}x{k}", no * 1000 + k)
+            append_body(doc, p)
     elif new[-1].tag == qn("w:tbl"):  # 以表格结尾的题（如填空题的幻方）与下一题空开一点
         append_body(doc, make_para([], line=120, exact=True))
+
+
+SPACE_MARK = "ans"  # 答题空行的书签名前缀：ans<题号>x<第几行>，出卷后删掉
+
+
+def add_bookmark(p, name, bid):
+    """给段落加一个书签（用来在 WPS 里查它排在第几页）。"""
+    from docx.oxml import OxmlElement
+    start, end = OxmlElement("w:bookmarkStart"), OxmlElement("w:bookmarkEnd")
+    start.set(qn("w:id"), str(bid))
+    start.set(qn("w:name"), name)
+    end.set(qn("w:id"), str(bid))
+    p.append(start)
+    p.append(end)
+
+
+def _space_paras(doc):
+    """{书签名: 答题空行段落}"""
+    out = {}
+    for b in doc.element.body.iter(qn("w:bookmarkStart")):
+        name = b.get(qn("w:name")) or ""
+        if re.fullmatch(SPACE_MARK + r"\d+x\d+", name):
+            out[name] = b.getparent()
+    return out
+
+
+def trim_spilled_space(docx_path, wps, rounds=6):
+    """答题空行排到页底放不下、挤到下一页顶部的那几行删掉。删掉后后面的题会上移，可能又有题的空行跨页，
+    所以反复查几轮。返回删掉的行数。"""
+    removed = 0
+    for _ in range(rounds):
+        pages = wps.bookmark_pages(docx_path, SPACE_MARK)
+        first = {}  # 题号 -> 第 1 行空白所在页
+        for name, pg in pages.items():
+            q, k = name[len(SPACE_MARK):].split("x")
+            if k == "1":
+                first[q] = pg
+        spill = [name for name, pg in pages.items() if pg > first.get(name[len(SPACE_MARK):].split("x")[0], pg)]
+        if not spill:
+            break
+        doc = Document(docx_path)
+        paras = _space_paras(doc)
+        for name in spill:
+            p = paras.get(name)
+            if p is not None and p.getparent() is not None:
+                p.getparent().remove(p)
+        doc.save(docx_path)
+        removed += len(spill)
+    return removed
+
+
+def strip_space_marks(docx_path):
+    """删掉答题空行上的书签，交付的试卷里不留。"""
+    doc = Document(docx_path)
+    ids = set()
+    for p in _space_paras(doc).values():
+        for b in p.findall(qn("w:bookmarkStart")):
+            ids.add(b.get(qn("w:id")))
+            p.remove(b)
+    for e in list(doc.element.body.iter(qn("w:bookmarkEnd"))):
+        if e.get(qn("w:id")) in ids:
+            e.getparent().remove(e)
+    doc.save(docx_path)
 
 
 def unbreakable(text, size, color):
@@ -305,6 +371,7 @@ def build_fit(make, out, pages, max_pages, min_scale):
     with WPS() as w:
         def try_scale(s):
             res = make(s, True)
+            trim_spilled_space(out, w)
             w.to_pdf(out, pdf)
             return res, question_pages(pdf)
 
@@ -439,16 +506,25 @@ def main():
         min_scale = spec.get("min_space_scale") or CONFIG.get("answer_space_min_scale", 0.6)
         (numbered, lacking), n, scale = build_fit(make, out, int(pages), int(max_pages), min_scale)
         make(scale)  # 最终版再生成一次，打印公式转换结果
-        print(f"题目 {n} 页（目标 {pages} 页），答题空白按规则的 {scale:.0%}")
     else:
         numbered, lacking = make()
+    if args.no_pdf:
+        strip_space_marks(out)
+    else:
+        from render import WPS
+        with WPS() as w:
+            removed = trim_spilled_space(out, w)
+            strip_space_marks(out)
+            pdf = w.to_pdf(out, os.path.splitext(out)[0] + ".pdf")
+        if pages:
+            print(f"题目 {question_pages(pdf)} 页（目标 {pages} 页），答题空白按规则的 {scale:.0%}")
+        if removed:
+            print(f"跨到下一页顶部的答题空行已删掉 {removed} 行")
     print(f"已生成：{out}")
     save_answers_to_index(rows, file_answers)
     if lacking:
         print(f"   ! {len(lacking)} 题没有答案：{lacking}")
     if not args.no_pdf:
-        from render import to_pdf
-        pdf = to_pdf(out, os.path.splitext(out)[0] + ".pdf")
         print(f"PDF 预览：{pdf}")
 
 
