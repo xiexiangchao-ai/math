@@ -11,10 +11,9 @@ spec.json（字段均可选）：
    "qids": [...额外指定的题...], "exclude": [...], "match": "any",
    "answers": "answers.json", "output": "xxx.docx", "space": {"<qid>": 行数}, "scores": {"选择": 3},
    "pages": 4, "max_pages": 6, "min_space_scale": 0.6,
-   "total": 100, "points": {"<qid>": 分值}, "keep": ["<qid>", ...], "keep_whole_cm": 14, "keep_order": false}
+   "total": 100, "points": {"<qid>": 分值}, "keep": ["<qid>", ...], "keep_order": false}
   total：按总分自动赋分（选择填空每题分值取 scores，缺省用 config.json 的 default_scores），points 可逐题指定。
-  keep：整题不拆页的题（解答题估计高度不超过 keep_whole_cm 的已默认整题不拆页，更长的题想整题排在一页时列在这里）。
-  keep_whole_cm：解答题估计高度不超过这么多厘米就整题不拆页，缺省用 config.json 的 keep_whole_max_cm（8，约三分之一页）。
+  keep：整题不拆页的题（解答、计算、解方程题默认可以跨页，想整题排在一页时列在这里）。
   keep_order：为 true 时大题内按 qids 的顺序排（默认按星级从低到高），手动调题序以减少页数时用。
 
 --dry-run 只列出选中的题并生成答案模板 <输出名>.answers.template.json，不出卷。
@@ -32,8 +31,8 @@ from docx.oxml.ns import qn
 
 from bankselect import load_bank, paper_order, parse_rule, rule_from_dict, select, stars_of
 from common import CONFIG, OUTPUT_DIR, bank_abs, utf8_stdout
-from docxfrag import (Copier, append_body, body_children, estimate_height_cm, fix_drawing_ids, keep_leadins, keep_together,
-                      make_para, make_run, new_doc_from, numbering_to_text, prune_rels, renumber, set_keep_next,
+from docxfrag import (Copier, append_body, body_children, fix_drawing_ids, keep_leadins, keep_together,
+                      make_para, make_run, new_doc_from, numbering_to_text, prune_rels, renumber,
                       tidy_question)
 from omml import rich_content
 
@@ -84,32 +83,27 @@ def assign_points(rows, total, fixed):
     return pts
 
 
-def add_question(doc, src, row, no, spec_space, scale, suffix="", whole=False, keep_whole_cm=None):
+def add_question(doc, src, row, no, spec_space, scale, suffix="", whole=False):
     """复制一道题并排版：
     - 去掉原卷题内的空段、压缩表格（表格整张不跨页），表格下面的文字空开一点；
-    - 选择填空整题不拆页；解答题估计高度不超过 keep_whole_cm 的也整题不拆页（默认取 config.json 的
-      keep_whole_max_cm，约三分之一页；spec 可调大，如冲刺卷用 14 厘米，约大半页），
-      更长的题题干可以跨页，但首段、图表前那段、导语和短标题、插图不单独留在页底；
-    - 题后留答题空白：每行一个固定行高的空段（老师在 Word 里回车/删除就能增减），前面一半（至少 4 行，
-      保底空白）与题目同页；其余的空行排到页底放不下时，由 trim_spilled_space 删掉挤到下一页顶部的那几行。
+    - 选择填空整题不拆页；解答、计算、解方程题题干可以跨页（老师删空行就能把题往上挪），
+      但首段、图表前那段、导语和短标题、插图不单独留在页底；
+    - 题后留答题空白：每行一个固定行高的空段（老师在 Word 里回车/删除就能增减），不与题目绑在同一页；
+      排到页底放不下时，由 trim_spilled_space 删掉挤到下一页顶部的那几行。
       最后一题（多为压轴题）也留足空白，由 --pages 的空白缩放统一控制页数。"""
     numbering_to_text(src)  # 选项“A.”、小问“（1）”若是自动编号，拼进试卷后会丢，先转成文字
     new = tidy_question(Copier(src, doc).copy(body_children(src)), CONFIG.get("max_image_height_cm"))
     if not any(renumber(el, no, suffix) for el in new[:2]):
         print(f"   ! {row['题目编号']} 没找到题号，未重新编号")
-    if keep_whole_cm is None:
-        keep_whole_cm = CONFIG.get("keep_whole_max_cm", 8)
-    if whole or row.get("题型") in ("选择", "填空") or estimate_height_cm(new) <= keep_whole_cm:
+    if whole or row.get("题型") in ("选择", "填空"):
         keep_together(new)  # whole：spec 的 keep 里列出的题
     else:
         keep_leadins(new)
     n = space_lines(row, spec_space, scale)
     line = CONFIG.get("answer_line_twips", 400)  # 1.5 倍行距的一行约 400 缇
     if n:
-        set_keep_next(new[-1])
-        m = min(n, max(CONFIG.get("answer_space_keep_min", 4), round(n * CONFIG.get("answer_space_keep_ratio", 0.5))))
-        for k in range(1, n + 1):  # 每行一个固定行高的空段，老师可以回车/删除增减；前 m 行与题目同页
-            p = make_para([], line=line, exact=True, keep_next=k < m)
+        for k in range(1, n + 1):  # 每行一个固定行高的空段，老师可以回车/删除增减
+            p = make_para([], line=line, exact=True)
             add_bookmark(p, f"{SPACE_MARK}{no}x{k}", no * 1000 + k)
             append_body(doc, p)
     elif new[-1].tag == qn("w:tbl"):  # 以表格结尾的题（如填空题的幻方）与下一题空开一点
@@ -272,9 +266,9 @@ def group_sections(rows):
 
 
 def build(rows, title, subtitle, answers, spec_space, scores, out_path, convert_math=True, space_scale=1.0,
-          quiet=False, points=None, keep=(), keep_whole_cm=None):
+          quiet=False, points=None, keep=()):
     """points：{题目编号: 分值}。同一大题分值都相同时写在大题标题里，否则在每题题号后标“（n分）”。
-    keep：整题不拆页的题目编号（如画图后接着测量的短题）；keep_whole_cm：解答题估计高度不超过它就整题不拆页。"""
+    keep：整题不拆页的题目编号（如画图后接着测量的短题）。"""
     frags = {str(r["题目编号"]): bank_abs(r["片段文件"]) for r in rows}
     missing = [q for q, p in frags.items() if not os.path.exists(p)]
     if missing:
@@ -313,7 +307,7 @@ def build(rows, title, subtitle, answers, spec_space, scores, out_path, convert_
             p = points.get(str(row["题目编号"])) if points and not uniform else None
             add_question(doc, Document(frags[str(row["题目编号"])]), row, no, spec_space, space_scale,
                          suffix=f"（{p}分）" if p else "",
-                         whole=str(row["题目编号"]) in keep, keep_whole_cm=keep_whole_cm)
+                         whole=str(row["题目编号"]) in keep)
             numbered.append((no, row))
 
     # 文末答案
@@ -506,8 +500,7 @@ def main():
         return build(rows, title, args.subtitle or spec.get("subtitle", ""), answers,
                      spec.get("space", {}), spec.get("scores", {}), out,
                      convert_math=not args.keep_mathtype and CONFIG.get("convert_mathtype", True),
-                     space_scale=scale, quiet=quiet, points=points, keep=set(spec.get("keep", [])),
-                     keep_whole_cm=spec.get("keep_whole_cm"))
+                     space_scale=scale, quiet=quiet, points=points, keep=set(spec.get("keep", [])))
 
     pages = args.pages or spec.get("pages")
     if pages:

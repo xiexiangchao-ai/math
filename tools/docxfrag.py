@@ -473,22 +473,6 @@ def keep_together(elements):
             _ordered_child(_ppr(el), "keepLines", _PPR_ORDER).attrib.pop(qn("w:val"), None)
 
 
-def estimate_height_cm(elements, chars_per_line=40, line_cm=0.75):
-    """粗估一道题排进试卷后有多高（厘米）：文字按每行约 40 字（公式记 2 字）、行高 0.75 cm，
-    嵌入的插图加图高，浮动图与旁边的文字取高的那个，表格每行 0.7 cm。用来决定解答题要不要整题不拆页。"""
-    h = 0.0
-    for el in elements:
-        if el.tag == qn("w:tbl"):
-            h += 0.7 * len(list(el.iter(qn("w:tr"))))
-            continue
-        n = len(el_text(el, eq="xx", img="").strip())
-        text_h = -(-n // chars_per_line) * line_cm
-        inline = sum(int(e.get("cy", 0)) for b in el.iter(_WP + "inline") for e in b.findall(_WP + "extent")) / 360000
-        anchor = sum(int(e.get("cy", 0)) for b in el.iter(_WP + "anchor") for e in b.findall(_WP + "extent")) / 360000
-        h += max(text_h, anchor) + (inline + 0.2 if inline else 0)
-    return h
-
-
 def _is_figure(el):
     """插图段落：有图片（不算公式对象），文字最多是“图1 图2”这类图注。"""
     if el.tag != qn("w:p"):
