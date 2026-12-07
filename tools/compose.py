@@ -102,6 +102,8 @@ def add_question(doc, src, row, no, spec_space, scale, suffix="", whole=False):
     n = space_lines(row, spec_space, scale)
     line = CONFIG.get("answer_line_twips", 400)  # 1.5 倍行距的一行约 400 缇
     if n:
+        if new[-1].tag == qn("w:p"):  # 题目最后一段也做个记号（x0），用来判断最后一题的空白是不是整块落到了新的一页
+            add_bookmark(new[-1], f"{SPACE_MARK}{no}x0", no * 1000)
         for k in range(1, n + 1):  # 每行一个固定行高的空段，老师可以回车/删除增减
             p = make_para([], line=line, exact=True)
             add_bookmark(p, f"{SPACE_MARK}{no}x{k}", no * 1000 + k)
@@ -146,6 +148,12 @@ def trim_spilled_space(docx_path, wps, rounds=6):
             if k == "1":
                 first[q] = pg
         spill = [name for name, pg in pages.items() if pg > first.get(name[len(SPACE_MARK):].split("x")[0], pg)]
+        if first:  # 最后一题题目排完正好到页底、空白整块落到新的一页，会多出一张空白页：这些空行删掉
+            last = max(first, key=int)
+            end = pages.get(f"{SPACE_MARK}{last}x0")
+            if end and first[last] > end:
+                spill += [name for name, pg in pages.items() if name.startswith(f"{SPACE_MARK}{last}x")
+                          and not name.endswith("x0") and pg > end and name not in spill]
         if not spill:
             break
         doc = Document(docx_path)
@@ -216,6 +224,8 @@ def add_page_numbers(doc):
 
 def source_label(row):
     """如：上外期末17题 ★★★★。学校取前两个字，特殊简称在 config.json 的 school_short 里指定。"""
+    if row.get("考试类型") == "预习变式":  # 自编的预习卷变式题，没有原卷出处
+        return f"变式题 {'★' * stars_of(row)}"
     school = str(row.get("学校") or row.get("来源试卷") or "")
     short = CONFIG.get("school_short", {}).get(school)
     if short is None:  # 默认取前两个字，保留“1卷”“A卷”这类区分同区不同卷的后缀
