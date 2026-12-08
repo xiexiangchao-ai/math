@@ -102,7 +102,10 @@ def add_question(doc, src, row, no, spec_space, scale, suffix="", whole=False):
     n = space_lines(row, spec_space, scale)
     line = CONFIG.get("answer_line_twips", 400)  # 1.5 倍行距的一行约 400 缇
     if n:
-        if new[-1].tag == qn("w:p"):  # 题目最后一段也做个记号（x0），用来判断最后一题的空白是不是整块落到了新的一页
+        # 题目第一段（x00）和最后一段（x0）也做记号：最后一题的空白在题目那一页放不下时，整题挪到下一页
+        if new[0].tag == qn("w:p") and new[0] is not new[-1]:
+            add_bookmark(new[0], f"{SPACE_MARK}{no}x00", no * 1000 + 999)
+        if new[-1].tag == qn("w:p"):
             add_bookmark(new[-1], f"{SPACE_MARK}{no}x0", no * 1000)
         for k in range(1, n + 1):  # 每行一个固定行高的空段，老师可以回车/删除增减
             p = make_para([], line=line, exact=True)
@@ -148,12 +151,13 @@ def trim_spilled_space(docx_path, wps, rounds=6):
             if k == "1":
                 first[q] = pg
         spill = [name for name, pg in pages.items() if pg > first.get(name[len(SPACE_MARK):].split("x")[0], pg)]
-        if first:  # 最后一题题目排完正好到页底、空白整块落到新的一页，会多出一张空白页：这些空行删掉
+        if first:  # 最后一题排到页底、答题空白在题目那一页放不下几行：整题挪到下一页（不留空白页，也不会没有作答地方）
             last = max(first, key=int)
             end = pages.get(f"{SPACE_MARK}{last}x0")
-            if end and first[last] > end:
-                spill += [name for name, pg in pages.items() if name.startswith(f"{SPACE_MARK}{last}x")
-                          and not name.endswith("x0") and pg > end and name not in spill]
+            fit = sum(1 for name, pg in pages.items() if name.startswith(f"{SPACE_MARK}{last}x")
+                      and name[len(SPACE_MARK):].split("x")[1] not in ("0", "00") and pg == end)
+            if end and fit < CONFIG.get("last_question_min_space_lines", 4) and _move_to_next_page(docx_path, last):
+                continue
         if not spill:
             break
         doc = Document(docx_path)
@@ -165,6 +169,25 @@ def trim_spilled_space(docx_path, wps, rounds=6):
         doc.save(docx_path)
         removed += len(spill)
     return removed
+
+
+def _move_to_next_page(docx_path, no):
+    """给第 no 题的第一段加“段前分页”。已经加过（或找不到首段记号）返回 False。"""
+    doc = Document(docx_path)
+    p = _space_paras(doc).get(f"{SPACE_MARK}{no}x00")
+    if p is None:
+        return False
+    ppr = p.find(qn("w:pPr"))
+    if ppr is None:
+        from docx.oxml import OxmlElement
+        ppr = OxmlElement("w:pPr")
+        p.insert(0, ppr)
+    if ppr.find(qn("w:pageBreakBefore")) is not None:
+        return False
+    from docx.oxml import OxmlElement
+    ppr.insert(0, OxmlElement("w:pageBreakBefore"))
+    doc.save(docx_path)
+    return True
 
 
 def strip_space_marks(docx_path):
