@@ -265,6 +265,12 @@ def _m(tag, *children, **attrs):
     return el
 
 
+def _single_char(node):
+    """slot 里只有一个字符时返回它的编码，否则 None。"""
+    objs = node[1] if node and node[0] == "line" else None
+    return objs[0][2] if objs and len(objs) == 1 and objs[0][0] == "char" else None
+
+
 def _ctrl(tag, *children):
     """带 w:rPr 的属性元素（如 m:dPr），让括号等也使用 Cambria Math。"""
     return _m(tag, *children)
@@ -299,7 +305,7 @@ class Emitter:
             return ""
         if code in MT_SPACES:
             return MT_SPACES[code]
-        if 0xE000 <= code <= 0xF8FF:
+        if 0xE000 <= code <= 0xF8FF or code == 0xFFFD:  # 私用区字符 / MathType 里就已无法识别的字符
             self.unknown.add(code)
         return chr(code)
 
@@ -393,6 +399,17 @@ class Emitter:
                 out.append(_m("sSup", _m("e", *base), _m("sup", *sup)))
             else:
                 out.append(_m("sSubSup", _m("e", *base), _m("sub", *sub), _m("sup", *sup)))
+        elif sel == 23:  # 极限模板：底数 + 下方 + 上方。有的卷子用它在字母上方放一个符号表示弧
+            up = _single_char(slots[2]) if len(slots) > 2 else None
+            if not slot(1) and up is not None and (up == 0xFFFD or 0xE000 <= up <= 0xF8FF or chr(up) in "⌒︵◠⁀"):
+                out.append(_m("acc", _m("accPr", _m("chr", val="⌒")), _m("e", *slot(0))))
+            else:
+                body = slot(0)
+                if slot(1):
+                    body = [_m("limLow", _m("e", *body), _m("lim", *slot(1)))]
+                if slot(2):
+                    body = [_m("limUpp", _m("e", *body), _m("lim", *slot(2)))]
+                out.extend(body)
         elif sel in (12, 13):  # 下划线 / 上划线
             out.append(_m("bar", _m("barPr", _m("pos", val="bot" if sel == 12 else "top")), _m("e", *slot(0))))
         elif sel in ACCENTS:

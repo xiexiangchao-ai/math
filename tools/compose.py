@@ -83,6 +83,20 @@ def assign_points(rows, total, fixed):
     return pts
 
 
+def keep_underlined_blanks(els):
+    """原卷用“带下划线的空格”画填空横线；排到行尾时空格不显示，横线就没了（不断行空格 WPS 又不画下划线）。
+    改成下划线字符“_”（全角空格算两个），去掉下划线格式。"""
+    for el in els:
+        for r in el.iter(qn("w:r")):
+            u = r.find(qn("w:rPr") + "/" + qn("w:u"))
+            ts = r.findall(qn("w:t"))
+            if u is None or u.get(qn("w:val")) == "none" or not ts or any((t.text or "").strip() for t in ts):
+                continue
+            for t in ts:
+                t.text = re.sub(r"\s", lambda m: "__" if m.group() == "　" else "_", t.text or "")
+            u.getparent().remove(u)
+
+
 def add_question(doc, src, row, no, spec_space, scale, suffix="", whole=False):
     """复制一道题并排版：
     - 去掉原卷题内的空段、压缩表格（表格整张不跨页），表格下面的文字空开一点；
@@ -93,6 +107,7 @@ def add_question(doc, src, row, no, spec_space, scale, suffix="", whole=False):
       最后一题（多为压轴题）也留足空白，由 --pages 的空白缩放统一控制页数。"""
     numbering_to_text(src)  # 选项“A.”、小问“（1）”若是自动编号，拼进试卷后会丢，先转成文字
     new = tidy_question(Copier(src, doc).copy(body_children(src)), CONFIG.get("max_image_height_cm"))
+    keep_underlined_blanks(new)
     if not any(renumber(el, no, suffix) for el in new[:2]):
         print(f"   ! {row['题目编号']} 没找到题号，未重新编号")
     if whole or row.get("题型") in ("选择", "填空"):
@@ -218,6 +233,8 @@ def unbreakable(text, size, color):
 def add_page_numbers(doc):
     """页脚居中写“第 X 页”（PAGE 域，Word/WPS 打开时自动更新）。"""
     from docx.oxml import OxmlElement
+    for el in doc.settings.element.findall(qn("w:evenAndOddHeaders")):  # 原卷“奇偶页不同”会让偶数页没有页码
+        doc.settings.element.remove(el)
     footer = doc.sections[0].footer
     footer.is_linked_to_previous = False
     p = footer.paragraphs[0] if footer.paragraphs else footer.add_paragraph()
@@ -250,7 +267,10 @@ def source_label(row):
     if row.get("考试类型") == "预习变式":  # 自编的预习卷变式题，没有原卷出处
         return f"变式题 {'★' * stars_of(row)}"
     school = str(row.get("学校") or row.get("来源试卷") or "")
+    exam = str(row.get("考试类型") or "")
     short = CONFIG.get("school_short", {}).get(school)
+    if short is None and exam and school.startswith(exam):  # 如“期中重难点检测培优卷”：用全名，不再重复考试类型
+        return f"{school}第{row.get('原题号')}题 {'★' * stars_of(row)}"
     if short is None:  # 默认取前两个字，保留“1卷”“A卷”这类区分同区不同卷的后缀
         m = re.search(r"([0-9A-Za-z一二三]+卷)$", school)
         short = school[:2] + (m.group(1) if m else "")
