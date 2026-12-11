@@ -392,6 +392,9 @@ def build(rows, title, subtitle, answers, spec_space, scores, out_path, convert_
         ok, failed = convert_document(doc)
         prune_rels(doc)
         quiet or print(f"公式转换：{ok} 个转为可编辑公式" + (f"，{len(failed)} 个保留为 MathType：{failed}" if failed else ""))
+    from mathtype import upright_units  # 原卷本来就是 Word 公式的，单位 cm 等也改正体
+    for om in doc.element.body.iter(qn("m:oMath")):
+        upright_units(om)
     fix_drawing_ids(doc)
     if CONFIG.get("page_numbers", True):
         add_page_numbers(doc)

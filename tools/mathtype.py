@@ -3,6 +3,8 @@
 流程：OLE 二进制 → "Equation Native" 流 → MTEF v5 记录 → 语法树 → m:oMath。
 参考：MathType SDK 的 MTEF v5 规范。只实现初中试卷用得到的模板，遇到不认识的模板就按顺序输出其中各槽的内容。
 """
+import copy
+import re
 import struct
 
 from lxml import etree
@@ -483,10 +485,60 @@ def enlarge_fractions(omath, base_half_pts, scale=FRAC_SCALE):
     return omath
 
 
+# 数字（或右括号）后面、或公式开头的长度单位 cm、dm、mm、km（后面不接字母）。单独的 m 太容易是字母（“n=7m”“3m=2n”），
+# 只有整条公式就是“数字+m”（可带 ²³）时才当单位
+UNIT_RE = re.compile(r"(?:(?<=[\d)）])\s?|^)((?:cm|dm|mm|km)(?![A-Za-z]))")
+METER_RE = re.compile(r"[\d.]+\s?(m)[23²³]?")
+
+
+def upright_units(omath, meter=False):
+    """计量单位按规范用正体（MathType 里常被当成变量排成斜体）。"""
+    runs = [r for r in omath.iter(f"{{{M}}}r")]
+    texts = ["".join(t.text or "" for t in r.findall(f"{{{M}}}t")) for r in runs]
+    flat = "".join(texts)
+    marks = set()
+    for mo in UNIT_RE.finditer(flat):
+        marks.update(range(mo.start(1), mo.end(1)))
+    mo = METER_RE.fullmatch(flat) if meter else None
+    if mo:
+        marks.update(range(mo.start(1), mo.end(1)))
+    if not marks:
+        return omath
+    pos = 0
+    for r, text in zip(runs, texts):
+        flags = [pos + i in marks for i in range(len(text))]
+        pos += len(text)
+        if not any(flags) or len(r.findall(f"{{{M}}}t")) != 1:
+            continue
+        segs, i = [], 0
+        while i < len(text):
+            j = i
+            while j < len(text) and flags[j] == flags[i]:
+                j += 1
+            segs.append((text[i:j], flags[i]))
+            i = j
+        parent, idx = r.getparent(), r.getparent().index(r)
+        parent.remove(r)
+        for k, (seg, up) in enumerate(segs):
+            nr = copy.deepcopy(r)
+            nr.find(f"{{{M}}}t").text = seg
+            if up:
+                rpr = nr.find(f"{{{M}}}rPr")
+                if rpr is None:
+                    rpr = _m("rPr")
+                    nr.insert(0, rpr)
+                for el in rpr.findall(f"{{{M}}}sty") + rpr.findall(f"{{{M}}}scr"):
+                    rpr.remove(el)
+                rpr.append(_m("sty", val="p"))
+            parent.insert(idx + k, nr)
+    return omath
+
+
 def to_omath(mtef_tree, size=None):
     em = Emitter(size)
     omath = _m("oMath", *em.build(mtef_tree))
     enlarge_fractions(omath, size or 21)
+    upright_units(omath, meter=True)
     return omath, em.unknown
 
 

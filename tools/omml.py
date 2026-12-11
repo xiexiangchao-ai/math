@@ -9,7 +9,7 @@ import re
 from lxml import etree
 
 from docxfrag import make_run
-from mathtype import enlarge_fractions, finalize
+from mathtype import enlarge_fractions, finalize, upright_units
 
 M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -267,7 +267,7 @@ def latex_to_omath(src, size=21):
         if wrpr.find(f"{{{W}}}sz") is None:
             for t in ("sz", "szCs"):
                 etree.SubElement(wrpr, f"{{{W}}}{t}").set(f"{{{W}}}val", str(size))
-    return enlarge_fractions(omath, size)
+    return upright_units(enlarge_fractions(omath, size))
 
 
 def rich_content(text, size=10.5, bold=False):
